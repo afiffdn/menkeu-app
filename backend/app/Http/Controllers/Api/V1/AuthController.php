@@ -164,7 +164,6 @@ class AuthController extends ApiController
 
         $safeName = e($user->name);
         $safeUrl = e($resetUrl);
-        $safeToken = e($plainToken);
 
         $htmlBody = <<<HTML
 <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;">
@@ -182,9 +181,6 @@ class AuthController extends ApiController
   </p>
   <p style="margin: 0 0 16px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 12px; word-break: break-all; color: #0f172a;">
     {$safeUrl}
-  </p>
-  <p style="margin: 0 0 16px; font-size: 12px; color: #64748b;">
-    Kode token konfirmasi manual: <code style="background: #f1f5f9; padding: 2px 6px; border-radius: 4px;">{$safeToken}</code>
   </p>
   <p style="margin: 0; font-size: 12px; color: #94a3b8;">
     Jika Anda tidak meminta pengaturan ulang kata sandi, abaikan email ini.

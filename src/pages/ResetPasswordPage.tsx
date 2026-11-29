@@ -2,35 +2,49 @@ import React, { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, LogIn } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, LogIn, Mail } from 'lucide-react';
+import { z } from 'zod';
 import { authApi, extractApiError } from '../services/api';
-import { resetPasswordSchema, type ResetPasswordFormValues } from '../utils/authSchemas';
 import { AuthShell } from '../components/auth/AuthShell';
-import { Button, ErrorBanner, Input } from '../components/ui/Primitives';
+import { Button, ErrorBanner } from '../components/ui/Primitives';
+
+const newPasswordOnlySchema = z
+  .object({
+    password: z.string().min(6, 'Kata sandi baru minimal 6 karakter'),
+    confirm_password: z.string().min(1, 'Konfirmasi kata sandi wajib diisi'),
+  })
+  .refine((data) => data.password === data.confirm_password, {
+    message: 'Konfirmasi kata sandi tidak cocok',
+    path: ['confirm_password'],
+  });
+
+type NewPasswordOnlyValues = z.infer<typeof newPasswordOnlySchema>;
 
 export function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
+  const emailFromUrl = (searchParams.get('email') || '').trim().toLowerCase();
+  const tokenFromUrl = (searchParams.get('token') || '').trim();
+  const hasValidLinkParams = emailFromUrl.includes('@') && tokenFromUrl.length >= 10;
+
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const form = useForm<ResetPasswordFormValues>({
-    resolver: zodResolver(resetPasswordSchema),
+  const form = useForm<NewPasswordOnlyValues>({
+    resolver: zodResolver(newPasswordOnlySchema),
     defaultValues: {
-      email: searchParams.get('email') || '',
-      token: searchParams.get('token') || '',
       password: '',
       confirm_password: '',
     },
   });
 
-  const handleSubmit = async (values: ResetPasswordFormValues) => {
+  const handleSubmit = async (values: NewPasswordOnlyValues) => {
     setServerError(null);
     try {
       const message = await authApi.resetPassword({
-        email: values.email.trim().toLowerCase(),
-        token: values.token.trim(),
+        email: emailFromUrl,
+        token: tokenFromUrl,
         password: values.password,
         password_confirmation: values.confirm_password,
       });
@@ -43,7 +57,7 @@ export function ResetPasswordPage() {
   return (
     <AuthShell
       title="Atur Ulang Kata Sandi"
-      subtitle="Konfirmasi melalui tautan atau kode token dari email Anda untuk membuat kata sandi baru."
+      subtitle="Buat kata sandi baru untuk mengamankan kembali akun Family Finance Anda."
     >
       {serverError && <ErrorBanner message={serverError} />}
 
@@ -65,26 +79,29 @@ export function ResetPasswordPage() {
             Masuk Sekarang
           </Link>
         </div>
+      ) : !hasValidLinkParams ? (
+        <div className="space-y-4">
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1.5">
+            <p className="text-sm font-semibold">Tautan Konfirmasi Tidak Lengkap</p>
+            <p className="text-xs leading-relaxed text-amber-800">
+              Silakan buka tautan konfirmasi langsung dari email Anda, atau ajukan ulang tautan atur ulang kata sandi.
+            </p>
+          </div>
+
+          <Link
+            to="/forgot-password"
+            className="w-full h-11 px-5 inline-flex items-center justify-center gap-2 text-sm font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors"
+          >
+            <Mail className="w-4 h-4" />
+            Kirim Ulang Konfirmasi Email
+          </Link>
+        </div>
       ) : (
         <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4" noValidate>
-          <Input
-            id="reset-email"
-            label="Alamat Email"
-            type="email"
-            autoComplete="email"
-            placeholder="nama@email.com"
-            error={form.formState.errors.email?.message}
-            {...form.register('email')}
-          />
-
-          <Input
-            id="reset-token"
-            label="Token Konfirmasi Email"
-            type="text"
-            placeholder="Tempel kode token konfirmasi dari email"
-            error={form.formState.errors.token?.message}
-            {...form.register('token')}
-          />
+          <div className="px-3.5 py-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            Mengatur ulang kata sandi untuk akun{' '}
+            <span className="font-semibold text-slate-900">{emailFromUrl}</span>
+          </div>
 
           <div className="space-y-1.5">
             <label htmlFor="reset-password" className="block text-xs font-medium text-slate-700">
@@ -162,7 +179,7 @@ export function ResetPasswordPage() {
             to="/forgot-password"
             className="flex-1 h-10 px-4 inline-flex items-center justify-center gap-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors"
           >
-            Kirim Ulang Email
+            Minta Tautan Baru
           </Link>
           <Link
             to="/login"
