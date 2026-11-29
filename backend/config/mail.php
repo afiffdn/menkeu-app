@@ -39,4 +39,7 @@ return [
         'address' => env('MAIL_FROM_ADDRESS', 'noreply@familyfinance.id'),
         'name' => env('MAIL_FROM_NAME', env('APP_NAME', 'Family Finance')),
     ],
+
+    'brevo_api_key' => env('BREVO_API_KEY'),
+    'resend_api_key' => env('RESEND_API_KEY'),
 ];

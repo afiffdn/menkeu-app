@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
@@ -192,10 +193,12 @@ class AuthController extends ApiController
 HTML;
 
         try {
-            Mail::html($htmlBody, function ($message) use ($user) {
-                $message->to($user->email, $user->name)
-                    ->subject('Konfirmasi Atur Ulang Kata Sandi - Family Finance');
-            });
+            $this->deliverResetEmail(
+                toEmail: $user->email,
+                toName: $user->name,
+                subject: 'Konfirmasi Atur Ulang Kata Sandi - Family Finance',
+                htmlBody: $htmlBody
+            );
         } catch (\Throwable $e) {
             Log::error('Gagal mengirim email reset password', [
                 'email' => $email,
@@ -203,12 +206,70 @@ HTML;
             ]);
 
             return $this->error(
-                'Gagal mengirim email konfirmasi. Periksa konfigurasi SMTP pada server.',
+                'Gagal mengirim email konfirmasi. Jika deploy di Railway Free/Trial, port SMTP diblokir — gunakan BREVO_API_KEY atau RESEND_API_KEY di Variables.',
                 503
             );
         }
 
         return $this->success($genericMessage);
+    }
+
+    private function deliverResetEmail(string $toEmail, string $toName, string $subject, string $htmlBody): void
+    {
+        $fromAddress = (string) config('mail.from.address', 'noreply@familyfinance.id');
+        $fromName = (string) config('mail.from.name', 'Family Finance');
+
+        $brevoKey = trim((string) config('mail.brevo_api_key', ''));
+        if ($brevoKey !== '') {
+            $response = Http::timeout(15)
+                ->withHeaders([
+                    'api-key' => $brevoKey,
+                    'Accept' => 'application/json',
+                ])
+                ->post('https://api.brevo.com/v3/smtp/email', [
+                    'sender' => [
+                        'name' => $fromName,
+                        'email' => $fromAddress,
+                    ],
+                    'to' => [
+                        [
+                            'email' => $toEmail,
+                            'name' => $toName,
+                        ],
+                    ],
+                    'subject' => $subject,
+                    'htmlContent' => $htmlBody,
+                ]);
+
+            if ($response->failed()) {
+                throw new \RuntimeException('Brevo API error ('.$response->status().'): '.$response->body());
+            }
+
+            return;
+        }
+
+        $resendKey = trim((string) config('mail.resend_api_key', ''));
+        if ($resendKey !== '') {
+            $response = Http::timeout(15)
+                ->withToken($resendKey)
+                ->acceptJson()
+                ->post('https://api.resend.com/emails', [
+                    'from' => $fromName.' <'.$fromAddress.'>',
+                    'to' => [$toEmail],
+                    'subject' => $subject,
+                    'html' => $htmlBody,
+                ]);
+
+            if ($response->failed()) {
+                throw new \RuntimeException('Resend API error ('.$response->status().'): '.$response->body());
+            }
+
+            return;
+        }
+
+        Mail::html($htmlBody, function ($message) use ($toEmail, $toName, $subject) {
+            $message->to($toEmail, $toName)->subject($subject);
+        });
     }
 
     public function resetPassword(Request $request): JsonResponse
