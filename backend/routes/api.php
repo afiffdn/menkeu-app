@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\V1\AccountController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\BillController;
 use App\Http\Controllers\Api\V1\BudgetController;
+use App\Http\Controllers\Api\V1\BusinessController;
 use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\EmergencyFundController;
@@ -31,6 +32,11 @@ Route::prefix('v1')->group(function () {
     // Browser-friendly token-authenticated file download & export links
     Route::get('/transactions/export', [TransactionController::class, 'export']);
     Route::get('/attachments/{attachment}', [TransactionController::class, 'downloadAttachment']);
+
+    // Token-scoped public media routes & QRIS payment gateway webhook
+    Route::get('/business-media/products/{product}/{token}', [BusinessController::class, 'productImage']);
+    Route::get('/business-media/businesses/{business}/qris/{token}', [BusinessController::class, 'businessQrisImage']);
+    Route::post('/pos/qris/webhook', [BusinessController::class, 'qrisWebhook'])->middleware('throttle:60,1');
 
     // Workspace / Sanctum Token Endpoints (Web & Mobile)
     Route::middleware([ResolveWorkspaceUser::class, 'auth:sanctum', 'throttle:120,1'])->group(function () {
@@ -105,5 +111,26 @@ Route::prefix('v1')->group(function () {
         Route::get('/reports/cash-flow', [ReportController::class, 'cashFlow']);
         Route::get('/reports/expenses', [ReportController::class, 'expenses']);
         Route::get('/reports/income', [ReportController::class, 'income']);
+
+        // Businesses & POS + QRIS (Web & Mobile API)
+        Route::get('/businesses', [BusinessController::class, 'index']);
+        Route::post('/businesses', [BusinessController::class, 'store']);
+        Route::get('/businesses/{business}', [BusinessController::class, 'show']);
+        Route::put('/businesses/{business}', [BusinessController::class, 'update']);
+        Route::delete('/businesses/{business}', [BusinessController::class, 'destroy']);
+
+        Route::get('/businesses/{business}/products', [BusinessController::class, 'products']);
+        Route::post('/businesses/{business}/products', [BusinessController::class, 'storeProduct']);
+        Route::put('/businesses/{business}/products/{product}', [BusinessController::class, 'updateProduct']);
+        Route::delete('/businesses/{business}/products/{product}', [BusinessController::class, 'destroyProduct']);
+
+        Route::get('/businesses/{business}/orders', [BusinessController::class, 'orders']);
+        Route::post('/businesses/{business}/orders', [BusinessController::class, 'storeOrder']);
+        Route::get('/businesses/{business}/orders/{order}', [BusinessController::class, 'showOrder']);
+        Route::post('/businesses/{business}/orders/{order}/confirm-payment', [BusinessController::class, 'confirmOrderPayment']);
+        Route::post('/businesses/{business}/orders/{order}/cancel', [BusinessController::class, 'cancelOrder']);
+
+        Route::get('/businesses/{business}/ledger', [BusinessController::class, 'ledger']);
+        Route::post('/businesses/{business}/ledger', [BusinessController::class, 'storeLedgerEntry']);
     });
 });

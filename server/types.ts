@@ -4,8 +4,11 @@ import type {
   BillFrequency,
   BillStatus,
   BudgetPeriod,
+  BusinessLedgerType,
   FamilyRole,
   InvestmentType,
+  PosPaymentMethod,
+  PosPaymentStatus,
   SpaceType,
   TransactionType,
 } from '../src/types/finance';
@@ -247,6 +250,99 @@ export interface PasswordResetRecord {
   created_at: string;
 }
 
+export interface BusinessRecord {
+  id: number;
+  user_id: number;
+  name: string;
+  category: string;
+  description: string | null;
+  currency: string;
+  initial_capital: number;
+  cash_balance: number;
+  qris_merchant_name: string | null;
+  qris_static_payload: string | null;
+  qris_image_url: string | null;
+  qris_image_data: string | null;
+  qris_image_mime: string | null;
+  qris_image_token: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BusinessProductRecord {
+  id: number;
+  business_id: number;
+  user_id: number;
+  sku: string | null;
+  name: string;
+  category: string;
+  selling_price: number;
+  cost_price: number;
+  stock: number;
+  low_stock_threshold: number;
+  track_stock: boolean;
+  image_url: string | null;
+  image_data: string | null;
+  image_mime: string | null;
+  image_token: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PosOrderRecord {
+  id: number;
+  order_code: string;
+  business_id: number;
+  user_id: number;
+  customer_name: string | null;
+  payment_method: PosPaymentMethod;
+  payment_status: PosPaymentStatus;
+  subtotal: number;
+  discount_amount: number;
+  tax_amount: number;
+  total_amount: number;
+  paid_amount: number;
+  change_amount: number;
+  qris_reference: string | null;
+  qris_payload: string | null;
+  qris_expires_at: string | null;
+  paid_at: string | null;
+  confirmed_by: string | null;
+  notes: string | null;
+  idempotency_key: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PosOrderItemRecord {
+  id: number;
+  pos_order_id: number;
+  product_id: number | null;
+  product_name: string;
+  unit_price: number;
+  cost_price: number;
+  quantity: number;
+  line_total: number;
+  line_cost: number;
+}
+
+export interface BusinessLedgerEntryRecord {
+  id: number;
+  business_id: number;
+  user_id: number;
+  type: BusinessLedgerType;
+  amount: number;
+  entry_date: string;
+  category: string;
+  notes: string | null;
+  pos_order_id: number | null;
+  target_account_id: number | null;
+  linked_transaction_id: number | null;
+  created_at: string;
+}
+
 export interface DatabaseState {
   nextIds: Record<string, number>;
   users: UserRecord[];
@@ -268,4 +364,10 @@ export interface DatabaseState {
   bills: BillRecord[];
   bill_payments: BillPaymentRecord[];
   notifications: NotificationRecord[];
+  businesses: BusinessRecord[];
+  business_products: BusinessProductRecord[];
+  pos_orders: PosOrderRecord[];
+  pos_order_items: PosOrderItemRecord[];
+  business_ledger_entries: BusinessLedgerEntryRecord[];
 }
+

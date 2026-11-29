@@ -15,6 +15,8 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ReportService
 {
+    public function __construct(private readonly BusinessPosService $businesses) {}
+
     public function scopeVisible(Builder $query, User $user, ?string $space = null): Builder
     {
         $familyIds = FamilyMember::query()->where('user_id', $user->id)->pluck('family_id')->all();
@@ -72,6 +74,10 @@ class ReportService
         $emergencyFunds = $this->scopeVisible(EmergencyFund::query(), $user, $space)->get();
         $investments = $this->scopeVisible(Investment::query(), $user, $space)->get();
         $investmentValue = $investments->sum(fn ($i) => (float) $i->current_value);
+        $totalNetWorth = (float) ($totalBalance + $investmentValue);
+
+        $businessSummary = $this->businesses->getOverviewForUser($user, $month, $year);
+        $totalBusinessBalance = (float) $businessSummary['total_cash_balance'];
 
         return [
             'total_balance' => (float) $totalBalance,
@@ -81,7 +87,10 @@ class ReportService
             'total_savings' => (float) $savings->sum('current_amount'),
             'total_emergency_fund' => (float) $emergencyFunds->sum('current_amount'),
             'total_investment_value' => (float) $investmentValue,
-            'total_net_worth' => (float) ($totalBalance + $investmentValue),
+            'total_net_worth' => $totalNetWorth,
+            'total_business_balance' => $totalBusinessBalance,
+            'total_wealth' => (float) ($totalNetWorth + $totalBusinessBalance),
+            'business_summary' => $businessSummary,
             'budgets' => $this->computeBudgets($user, $month, $year, $space),
             'recent_transactions' => (clone $txQuery)->with(['category', 'account', 'toAccount', 'user'])->latest('transaction_date')->latest('id')->limit(6)->get(),
             'upcoming_bills' => $this->scopeVisible(Bill::query()->where('status', '!=', 'paid'), $user, $space)->orderBy('due_date')->limit(5)->get(),

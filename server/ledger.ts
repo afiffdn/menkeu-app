@@ -21,6 +21,7 @@ import type {
   DatabaseState,
   TransactionRecord,
 } from './types';
+import { computeUserBusinessOverview } from './business';
 
 export class DomainError extends Error {
   status: number;
@@ -983,6 +984,15 @@ export function computeDashboardSummary(
   // Net worth = total liquid/account balances + total investments (note savings & emergency funds placed inside tracked accounts are already in total_balance; add only investment asset value to avoid double-counting bank accounts!)
   const total_net_worth = total_balance + total_investment_value;
 
+  const business_summary = computeUserBusinessOverview(
+    state,
+    currentUserId,
+    filters.month,
+    filters.year
+  );
+  const total_business_balance = business_summary.total_cash_balance;
+  const total_wealth = total_net_worth + total_business_balance;
+
   const budgets = computeBudgets(state, currentUserId, {
     month: filters.month,
     year: filters.year,
@@ -1010,6 +1020,9 @@ export function computeDashboardSummary(
     total_emergency_fund,
     total_investment_value,
     total_net_worth,
+    total_business_balance,
+    total_wealth,
+    business_summary,
     budgets,
     recent_transactions,
     upcoming_bills,

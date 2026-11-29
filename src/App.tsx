@@ -6,6 +6,7 @@ import { DashboardLayout } from './layouts/DashboardLayout';
 import { AccountsPage } from './pages/AccountsPage';
 import { BillsPage } from './pages/BillsPage';
 import { BudgetsPage } from './pages/BudgetsPage';
+import { BusinessesPage } from './pages/BusinessesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { EmergencyFundPage } from './pages/EmergencyFundPage';
 import { FamilyPage } from './pages/FamilyPage';
@@ -59,6 +60,7 @@ function AppRoutes() {
           <Route path="/emergency-fund" element={<EmergencyFundPage />} />
           <Route path="/investments" element={<InvestmentsPage />} />
           <Route path="/bills" element={<BillsPage />} />
+          <Route path="/businesses" element={<BusinessesPage />} />
           <Route path="/reports" element={<ReportsPage />} />
           <Route path="/family" element={<FamilyPage />} />
           <Route path="/settings" element={<SettingsPage />} />

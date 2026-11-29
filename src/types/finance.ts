@@ -307,6 +307,15 @@ export interface NotificationItem {
   created_at: string;
 }
 
+export interface BusinessSummaryOverview {
+  count: number;
+  total_cash_balance: number;
+  total_inventory_value: number;
+  monthly_revenue: number;
+  monthly_profit: number;
+  pending_qris_count: number;
+}
+
 export interface DashboardSummary {
   total_balance: number;
   monthly_income: number;
@@ -316,6 +325,9 @@ export interface DashboardSummary {
   total_emergency_fund: number;
   total_investment_value: number;
   total_net_worth: number;
+  total_business_balance: number;
+  total_wealth: number;
+  business_summary: BusinessSummaryOverview;
   budgets: Budget[];
   recent_transactions: Transaction[];
   upcoming_bills: Bill[];
@@ -362,3 +374,108 @@ export interface MultiYearPoint {
   net: number;
   savings_rate: number;
 }
+
+export type PosPaymentMethod = 'cash' | 'qris' | 'transfer';
+export type PosPaymentStatus = 'pending' | 'paid' | 'cancelled' | 'expired';
+export type BusinessLedgerType = 'sale' | 'capital_in' | 'expense' | 'profit_withdrawal';
+
+export interface Business {
+  id: number;
+  user_id: number;
+  owner_name: string;
+  name: string;
+  category: string;
+  description?: string | null;
+  currency: string;
+  initial_capital: number;
+  cash_balance: number;
+  qris_merchant_name?: string | null;
+  qris_static_payload?: string | null;
+  qris_image_url?: string | null;
+  is_active: boolean;
+  products_count: number;
+  inventory_value: number;
+  monthly_revenue: number;
+  monthly_expense: number;
+  monthly_profit: number;
+  pending_qris_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BusinessProduct {
+  id: number;
+  business_id: number;
+  user_id: number;
+  sku?: string | null;
+  name: string;
+  category: string;
+  selling_price: number;
+  cost_price: number;
+  stock: number;
+  low_stock_threshold: number;
+  track_stock: boolean;
+  image_url?: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PosOrderItem {
+  id: number;
+  pos_order_id: number;
+  product_id: number | null;
+  product_name: string;
+  unit_price: number;
+  cost_price: number;
+  quantity: number;
+  line_total: number;
+  line_cost: number;
+}
+
+export interface PosOrder {
+  id: number;
+  order_code: string;
+  business_id: number;
+  business_name?: string;
+  user_id: number;
+  cashier_name: string;
+  customer_name?: string | null;
+  payment_method: PosPaymentMethod;
+  payment_status: PosPaymentStatus;
+  subtotal: number;
+  discount_amount: number;
+  tax_amount: number;
+  total_amount: number;
+  paid_amount: number;
+  change_amount: number;
+  qris_reference?: string | null;
+  qris_payload?: string | null;
+  qris_image_url?: string | null;
+  qris_merchant_name?: string | null;
+  qris_expires_at?: string | null;
+  paid_at?: string | null;
+  confirmed_by?: string | null;
+  notes?: string | null;
+  items: PosOrderItem[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BusinessLedgerEntry {
+  id: number;
+  business_id: number;
+  user_id: number;
+  actor_name: string;
+  type: BusinessLedgerType;
+  amount: number;
+  entry_date: string;
+  category: string;
+  notes?: string | null;
+  pos_order_id?: number | null;
+  target_account_id?: number | null;
+  target_account_name?: string | null;
+  linked_transaction_id?: number | null;
+  created_at: string;
+}
+

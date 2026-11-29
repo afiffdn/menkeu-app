@@ -34,6 +34,23 @@ import {
   recalculateAccountBalance,
   updateTransaction,
 } from './server/ledger';
+import {
+  assertBusinessOwner,
+  cancelPosOrder,
+  confirmPosOrderByReference,
+  confirmPosOrderPayment,
+  createBusiness,
+  createBusinessLedgerEntry,
+  createBusinessProduct,
+  createPosOrder,
+  deleteBusinessProduct,
+  hydrateBusiness,
+  hydrateBusinessLedgerEntry,
+  hydrateBusinessProduct,
+  hydratePosOrder,
+  updateBusiness,
+  updateBusinessProduct,
+} from './server/business';
 import { hashPassword, verifyPassword } from './server/seed';
 import { getDbState, mutateDb } from './server/store';
 import type { DashboardFilters, FamilyRole, SpaceType } from './src/types/finance';
@@ -1772,6 +1789,400 @@ async function bootstrapServer() {
       categories: Array.from(grouped.values()).sort((a, b) => b.total - a.total),
       transactions,
     });
+  });
+
+  // ---------------- BUSINESS & POS + QRIS ----------------
+  api.get('/business-media/products/:productId/:token', (req, res) => {
+    const state = getDbState();
+    const product = state.business_products.find(
+      (p) =>
+        p.id === Number(req.params.productId) &&
+        p.image_token &&
+        p.image_token === String(req.params.token)
+    );
+    if (!product || !product.image_data || !product.image_mime) {
+      return res.status(404).end();
+    }
+    const buf = Buffer.from(product.image_data, 'base64');
+    res.setHeader('Content-Type', product.image_mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(buf);
+  });
+
+  api.get('/business-media/businesses/:businessId/qris/:token', (req, res) => {
+    const state = getDbState();
+    const biz = state.businesses.find(
+      (b) =>
+        b.id === Number(req.params.businessId) &&
+        b.qris_image_token &&
+        b.qris_image_token === String(req.params.token)
+    );
+    if (!biz || !biz.qris_image_data || !biz.qris_image_mime) {
+      return res.status(404).end();
+    }
+    const buf = Buffer.from(biz.qris_image_data, 'base64');
+    res.setHeader('Content-Type', biz.qris_image_mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(buf);
+  });
+
+  api.post('/pos/qris/webhook', rateLimit(60, 60_000), (req, res) => {
+    const payload = (req.body ?? {}) as Record<string, unknown>;
+    const midtransKey = process.env.MIDTRANS_SERVER_KEY?.trim() || '';
+    const xenditToken = process.env.XENDIT_CALLBACK_TOKEN?.trim() || '';
+    const customSecret = process.env.QRIS_WEBHOOK_SECRET?.trim() || '';
+
+    if (!midtransKey && !xenditToken && !customSecret) {
+      return sendError(res, 'Webhook QRIS belum dikonfigurasi di server.', 503);
+    }
+
+    let verified = false;
+    let reference = '';
+    let providerLabel = 'Webhook QRIS';
+    let isPaidEvent = false;
+
+    const safeEquals = (a: string, b: string) => {
+      const ba = Buffer.from(a);
+      const bb = Buffer.from(b);
+      return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+    };
+
+    if (midtransKey && typeof payload.signature_key === 'string') {
+      const orderId = String(payload.order_id ?? '');
+      const statusCode = String(payload.status_code ?? '');
+      const grossAmount = String(payload.gross_amount ?? '');
+      const expectedSig = crypto
+        .createHash('sha512')
+        .update(`${orderId}${statusCode}${grossAmount}${midtransKey}`)
+        .digest('hex');
+      if (safeEquals(expectedSig, payload.signature_key)) {
+        verified = true;
+        reference = orderId;
+        providerLabel = 'Webhook Midtrans';
+        const txStatus = String(payload.transaction_status ?? '');
+        isPaidEvent = txStatus === 'settlement' || txStatus === 'capture';
+      }
+    } else if (xenditToken && typeof req.headers['x-callback-token'] === 'string') {
+      if (safeEquals(xenditToken, req.headers['x-callback-token'])) {
+        verified = true;
+        reference = String(payload.external_id ?? '');
+        providerLabel = 'Webhook Xendit';
+        isPaidEvent = ['SUCCEEDED', 'COMPLETED', 'PAID'].includes(String(payload.status ?? '').toUpperCase());
+      }
+    } else if (customSecret && typeof req.headers['x-qris-webhook-secret'] === 'string') {
+      if (safeEquals(customSecret, req.headers['x-qris-webhook-secret'])) {
+        verified = true;
+        reference = String(payload.order_code ?? payload.qris_reference ?? '');
+        providerLabel = 'Webhook QRIS';
+        isPaidEvent = String(payload.status ?? 'paid').toLowerCase() === 'paid';
+      }
+    }
+
+    if (!verified) {
+      return sendError(res, 'Signature webhook tidak valid.', 401);
+    }
+    if (!isPaidEvent || !reference) {
+      return sendSuccess(res, 'Notifikasi webhook diterima', { processed: false });
+    }
+
+    try {
+      const result = mutateDb((state) => confirmPosOrderByReference(state, reference, providerLabel));
+      return sendSuccess(res, 'Pembayaran QRIS terkonfirmasi via webhook', result);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.get('/businesses', requireAuth, (req: AuthedRequest, res) => {
+    const state = getDbState();
+    const now = new Date();
+    const month = Number(req.query.month) || now.getMonth() + 1;
+    const year = Number(req.query.year) || now.getFullYear();
+
+    const list = state.businesses
+      .filter((b) => b.user_id === req.userId)
+      .sort((a, b) => b.id - a.id)
+      .map((b) => hydrateBusiness(state, b.id, month, year)!)
+      .filter(Boolean);
+
+    return sendSuccess(res, 'Daftar usaha berhasil dimuat', list);
+  });
+
+  api.post('/businesses', requireAuth, (req: AuthedRequest, res) => {
+    const body = req.body ?? {};
+    try {
+      const business = mutateDb((state) =>
+        createBusiness(state, req.userId!, {
+          name: String(body.name ?? ''),
+          category: typeof body.category === 'string' ? body.category : undefined,
+          description: typeof body.description === 'string' ? body.description : null,
+          initial_capital: parseFlexibleNumber(body.initial_capital ?? 0) || 0,
+          source_account_id: parseOptionalId(body.source_account_id),
+          qris_merchant_name: typeof body.qris_merchant_name === 'string' ? body.qris_merchant_name : null,
+          qris_static_payload: typeof body.qris_static_payload === 'string' ? body.qris_static_payload : null,
+        })
+      );
+      return sendSuccess(res, 'Usaha baru berhasil ditambahkan', business, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.get('/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
+    const state = getDbState();
+    const now = new Date();
+    const month = Number(req.query.month) || now.getMonth() + 1;
+    const year = Number(req.query.year) || now.getFullYear();
+    try {
+      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      const biz = hydrateBusiness(state, Number(req.params.id), month, year);
+      return sendSuccess(res, 'Detail usaha berhasil dimuat', biz);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.put('/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
+    const body = req.body ?? {};
+    try {
+      const business = mutateDb((state) =>
+        updateBusiness(state, req.userId!, Number(req.params.id), body)
+      );
+      return sendSuccess(res, 'Profil usaha & pengaturan QRIS berhasil diperbarui', business);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.delete('/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
+    try {
+      mutateDb((state) => {
+        const biz = assertBusinessOwner(state, req.userId!, Number(req.params.id));
+        biz.is_active = false;
+        biz.updated_at = new Date().toISOString();
+      });
+      return sendSuccess(res, 'Usaha berhasil dinonaktifkan', null);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.get('/businesses/:id/products', requireAuth, (req: AuthedRequest, res) => {
+    const state = getDbState();
+    try {
+      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      const products = state.business_products
+        .filter((p) => p.business_id === Number(req.params.id))
+        .sort((a, b) => b.id - a.id)
+        .map(hydrateBusinessProduct);
+      return sendSuccess(res, 'Daftar produk POS berhasil dimuat', products);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.post('/businesses/:id/products', requireAuth, (req: AuthedRequest, res) => {
+    const body = req.body ?? {};
+    try {
+      const product = mutateDb((state) =>
+        createBusinessProduct(state, req.userId!, Number(req.params.id), {
+          name: String(body.name ?? ''),
+          sku: typeof body.sku === 'string' ? body.sku : null,
+          category: typeof body.category === 'string' ? body.category : undefined,
+          selling_price: parseFlexibleNumber(body.selling_price) || 0,
+          cost_price: parseFlexibleNumber(body.cost_price ?? 0) || 0,
+          stock: Number(body.stock ?? 0),
+          low_stock_threshold: Number(body.low_stock_threshold ?? 5),
+          track_stock: body.track_stock !== false,
+          image_url: typeof body.image_url === 'string' ? body.image_url : null,
+          image_base64: typeof body.image_base64 === 'string' ? body.image_base64 : null,
+          image_mime: typeof body.image_mime === 'string' ? body.image_mime : null,
+        })
+      );
+      return sendSuccess(res, 'Produk POS berhasil ditambahkan', product, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.put('/businesses/:id/products/:productId', requireAuth, (req: AuthedRequest, res) => {
+    const body = req.body ?? {};
+    try {
+      const product = mutateDb((state) =>
+        updateBusinessProduct(state, req.userId!, Number(req.params.id), Number(req.params.productId), {
+          ...body,
+          selling_price:
+            body.selling_price !== undefined ? parseFlexibleNumber(body.selling_price) : undefined,
+          cost_price:
+            body.cost_price !== undefined ? parseFlexibleNumber(body.cost_price) : undefined,
+        })
+      );
+      return sendSuccess(res, 'Produk POS berhasil diperbarui', product);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.delete('/businesses/:id/products/:productId', requireAuth, (req: AuthedRequest, res) => {
+    try {
+      mutateDb((state) =>
+        deleteBusinessProduct(state, req.userId!, Number(req.params.id), Number(req.params.productId))
+      );
+      return sendSuccess(res, 'Produk POS berhasil dihapus', null);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.get('/businesses/:id/orders', requireAuth, (req: AuthedRequest, res) => {
+    const state = getDbState();
+    try {
+      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
+      const orders = state.pos_orders
+        .filter((o) => o.business_id === Number(req.params.id))
+        .filter((o) => statusFilter === 'all' || o.payment_status === statusFilter)
+        .sort((a, b) => b.id - a.id)
+        .map((o) => hydratePosOrder(state, o.id)!)
+        .filter(Boolean);
+      return sendSuccess(res, 'Riwayat order POS berhasil dimuat', orders);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.post('/businesses/:id/orders', requireAuth, (req: AuthedRequest, res) => {
+    const body = req.body ?? {};
+    const idemKey =
+      (typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : null) ||
+      (typeof body.idempotency_key === 'string' ? body.idempotency_key : null);
+    try {
+      const result = mutateDb((state) =>
+        createPosOrder(state, req.userId!, Number(req.params.id), {
+          items: Array.isArray(body.items) ? body.items : [],
+          payment_method: body.payment_method,
+          customer_name: typeof body.customer_name === 'string' ? body.customer_name : null,
+          discount_amount: parseFlexibleNumber(body.discount_amount ?? 0) || 0,
+          tax_percent: parseFlexibleNumber(body.tax_percent ?? 0) || 0,
+          paid_amount: body.paid_amount !== undefined ? parseFlexibleNumber(body.paid_amount) : undefined,
+          notes: typeof body.notes === 'string' ? body.notes : null,
+          idempotency_key: idemKey,
+        })
+      );
+      return sendSuccess(
+        res,
+        result.order.payment_status === 'pending'
+          ? 'Tagihan QRIS berhasil dibuat. Silakan scan & konfirmasi pembayaran.'
+          : 'Transaksi POS berhasil diselesaikan.',
+        result.order,
+        result.deduplicated ? 200 : 201
+      );
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.get('/businesses/:id/orders/:orderId', requireAuth, (req: AuthedRequest, res) => {
+    const state = getDbState();
+    try {
+      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      const order = hydratePosOrder(state, Number(req.params.orderId));
+      if (!order || order.business_id !== Number(req.params.id)) {
+        return sendError(res, 'Order POS tidak ditemukan.', 404);
+      }
+      return sendSuccess(res, 'Detail order POS berhasil dimuat', order);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.post('/businesses/:id/orders/:orderId/confirm-payment', requireAuth, (req: AuthedRequest, res) => {
+    const confirmedBy =
+      typeof req.body?.confirmed_by === 'string' && req.body.confirmed_by.trim()
+        ? req.body.confirmed_by.trim()
+        : 'Konfirmasi Kasir QRIS';
+    try {
+      const result = mutateDb((state) =>
+        confirmPosOrderPayment(
+          state,
+          req.userId!,
+          Number(req.params.id),
+          Number(req.params.orderId),
+          confirmedBy
+        )
+      );
+      return sendSuccess(
+        res,
+        result.already_paid
+          ? 'Pembayaran order ini sudah terkonfirmasi sebelumnya.'
+          : 'Pembayaran QRIS berhasil dikonfirmasi dan saldo usaha diperbarui.',
+        result.order
+      );
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.post('/businesses/:id/orders/:orderId/cancel', requireAuth, (req: AuthedRequest, res) => {
+    try {
+      const order = mutateDb((state) =>
+        cancelPosOrder(state, req.userId!, Number(req.params.id), Number(req.params.orderId))
+      );
+      return sendSuccess(res, 'Order POS dibatalkan.', order);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.get('/businesses/:id/ledger', requireAuth, (req: AuthedRequest, res) => {
+    const state = getDbState();
+    try {
+      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      const entries = state.business_ledger_entries
+        .filter((e) => e.business_id === Number(req.params.id))
+        .sort((a, b) => b.entry_date.localeCompare(a.entry_date) || b.id - a.id)
+        .map((e) => hydrateBusinessLedgerEntry(state, e));
+      return sendSuccess(res, 'Buku kas usaha berhasil dimuat', entries);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
+  });
+
+  api.post('/businesses/:id/ledger', requireAuth, (req: AuthedRequest, res) => {
+    const body = req.body ?? {};
+    try {
+      const result = mutateDb((state) =>
+        createBusinessLedgerEntry(state, req.userId!, Number(req.params.id), {
+          type: body.type,
+          amount: parseFlexibleNumber(body.amount) || 0,
+          entry_date: String(body.entry_date || getNowTodayISO()),
+          category: String(body.category || ''),
+          notes: typeof body.notes === 'string' ? body.notes : null,
+          account_id: parseOptionalId(body.account_id),
+        })
+      );
+      return sendSuccess(res, 'Catatan kas usaha berhasil disimpan', result, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      throw err;
+    }
   });
 
   app.use('/api/v1', api);

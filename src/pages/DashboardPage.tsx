@@ -14,7 +14,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, ArrowUpRight, ArrowDownRight, ArrowLeftRight, ChevronLeft, ChevronRight, UserCheck, Wallet } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, ArrowDownRight, ArrowLeftRight, ChevronLeft, ChevronRight, Store, UserCheck, Wallet } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { usePeriod } from '../hooks/usePeriod';
 import { accountsApi, dashboardApi, extractApiError } from '../services/api';
@@ -242,6 +242,61 @@ export function DashboardPage() {
           </Link>
         </Card>
       )}
+
+      {/* Total Kekayaan yang Dimiliki (Rumah Tangga + Kas Usaha Terpisah) */}
+      <Card className="p-5 sm:p-6 bg-slate-900 text-white border-slate-800">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-emerald-400 uppercase tracking-wider">
+              Total Kekayaan yang Dimiliki
+            </p>
+            <p className="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight">
+              {loading || !summary ? '—' : formatIDR(summary.total_wealth ?? summary.total_net_worth)}
+            </p>
+            <p className="text-xs text-slate-300">
+              Gabungan aset bersih rumah tangga dan kas usaha terpisah. Transaksi kasir POS usaha tidak mencampuri pemasukan/pengeluaran bulanan keluarga.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 lg:min-w-[440px]">
+            <div className="p-3.5 rounded-xl bg-slate-800/80 border border-slate-700/80 space-y-1">
+              <p className="text-[11px] font-medium text-slate-400">Aset Bersih Rumah Tangga</p>
+              <p className="text-base font-bold font-mono tabular-nums text-white">
+                {loading || !summary ? '—' : formatIDR(summary.total_net_worth)}
+              </p>
+              <p className="text-[11px] text-slate-400">Saldo akun + tabungan + investasi</p>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-800/80 border border-slate-700/80 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-medium text-emerald-300 flex items-center gap-1">
+                  <Store className="w-3.5 h-3.5" />
+                  <span>Kas Usaha Terpisah</span>
+                </p>
+                {summary && (summary.business_summary?.pending_qris_count ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
+                    {summary.business_summary.pending_qris_count} QRIS Pending
+                  </span>
+                )}
+              </div>
+              <p className="text-base font-bold font-mono tabular-nums text-emerald-400">
+                {loading || !summary ? '—' : formatIDR(summary.total_business_balance ?? 0)}
+              </p>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span>
+                  {summary?.business_summary?.count ?? 0} usaha · Omzet {summary ? formatIDRCompact(summary.business_summary?.monthly_revenue ?? 0) : 'Rp0'}
+                </span>
+                <Link
+                  to="/businesses"
+                  className="text-emerald-400 hover:underline font-medium shrink-0 inline-flex items-center gap-0.5"
+                >
+                  POS <ArrowRight className="w-3 h-3" />
+                </Link>
+              </div>
+            </div>
+          </div>
+        </div>
+      </Card>
 
       {/* 8 KPI Summary Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

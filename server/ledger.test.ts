@@ -186,8 +186,94 @@ test('newly registered independent user cannot view any data from existing users
   assert.equal(summary.total_balance, 0);
   assert.equal(summary.monthly_income, 0);
   assert.equal(summary.monthly_expense, 0);
+  assert.equal(summary.total_business_balance, 0);
+  assert.equal(summary.total_wealth, 0);
   assert.equal(summary.recent_transactions.length, 0);
   assert.equal(summary.budgets.length, 0);
   assert.equal(summary.savings_goals.length, 0);
   assert.equal(summary.upcoming_bills.length, 0);
 });
+
+test('POS QRIS order stays pending until confirmed, isolates cashflow from household, and updates Total Kekayaan', async () => {
+  const {
+    confirmPosOrderPayment,
+    createBusiness,
+    createBusinessLedgerEntry,
+    createBusinessProduct,
+    createPosOrder,
+  } = await import('./business');
+
+  const state = createDemoSeedState();
+  recalculateAllAccountBalances(state);
+
+  const summaryBefore = computeDashboardSummary(state, 1, { month: 11, year: 2026 });
+  assert.equal(summaryBefore.total_wealth, summaryBefore.total_net_worth + summaryBefore.total_business_balance);
+
+  const biz = createBusiness(state, 1, {
+    name: 'Warung Bakso Maju',
+    category: 'Kuliner / F&B',
+    initial_capital: 2000000,
+    qris_merchant_name: 'WARUNG BAKSO MAJU',
+  });
+  const product = createBusinessProduct(state, 1, biz.id, {
+    name: 'Bakso Spesial',
+    category: 'Makanan',
+    selling_price: 25000,
+    cost_price: 12000,
+    stock: 20,
+    track_stock: true,
+    image_url: 'https://example.com/bakso.jpg',
+  });
+
+  // Create pending QRIS order
+  const { order: pendingOrder } = createPosOrder(state, 1, biz.id, {
+    items: [{ product_id: product.id, quantity: 4 }],
+    payment_method: 'qris',
+    customer_name: 'Budi',
+  });
+
+  assert.equal(pendingOrder.payment_status, 'pending');
+  assert.equal(pendingOrder.total_amount, 100000);
+  assert.ok(pendingOrder.qris_payload && pendingOrder.qris_payload.includes('5406100000'));
+  assert.equal(state.businesses.find((b) => b.id === biz.id)!.cash_balance, 2000000);
+  assert.equal(state.business_products.find((p) => p.id === product.id)!.stock, 20);
+
+  // Confirm QRIS payment -> updates business cash & stock, idempotent on repeat
+  const firstConfirm = confirmPosOrderPayment(state, 1, biz.id, pendingOrder.id, 'Kasir QRIS');
+  const secondConfirm = confirmPosOrderPayment(state, 1, biz.id, pendingOrder.id, 'Kasir QRIS');
+
+  assert.equal(firstConfirm.already_paid, false);
+  assert.equal(secondConfirm.already_paid, true);
+  assert.equal(firstConfirm.order.payment_status, 'paid');
+  assert.equal(state.businesses.find((b) => b.id === biz.id)!.cash_balance, 2100000);
+  assert.equal(state.business_products.find((p) => p.id === product.id)!.stock, 16);
+
+  // Household monthly income/expense must stay isolated from business sales, while Total Kekayaan increases!
+  const summaryAfter = computeDashboardSummary(state, 1, { month: 11, year: 2026 });
+  assert.equal(summaryAfter.monthly_income, summaryBefore.monthly_income);
+  assert.equal(summaryAfter.monthly_expense, summaryBefore.monthly_expense);
+  assert.equal(summaryAfter.total_business_balance, summaryBefore.total_business_balance + 2100000);
+  assert.equal(summaryAfter.total_wealth, summaryAfter.total_net_worth + summaryAfter.total_business_balance);
+
+  // Profit withdrawal to household bank account conserves Total Kekayaan
+  const bcaBefore = state.accounts.find((a) => a.id === 1)!.current_balance;
+  createBusinessLedgerEntry(state, 1, biz.id, {
+    type: 'profit_withdrawal',
+    amount: 500000,
+    entry_date: '2026-11-18',
+    category: 'Tarik Laba ke Keluarga',
+    account_id: 1,
+    notes: 'Ambil profit minggu pertama',
+  });
+  const summaryAfterTransfer = computeDashboardSummary(state, 1, { month: 11, year: 2026 });
+  assert.equal(state.accounts.find((a) => a.id === 1)!.current_balance, bcaBefore + 500000);
+  assert.equal(state.businesses.find((b) => b.id === biz.id)!.cash_balance, 1600000);
+  assert.equal(summaryAfterTransfer.total_wealth, summaryAfter.total_wealth);
+
+  // Ownership isolation: user 2 cannot access user 1's business
+  assert.throws(
+    () => createBusinessProduct(state, 2, biz.id, { name: 'Ilegal', selling_price: 1000 }),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
+});
+

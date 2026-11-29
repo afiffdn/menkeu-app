@@ -6,6 +6,10 @@ import type {
   AvailableYearsMeta,
   Bill,
   Budget,
+  Business,
+  BusinessLedgerEntry,
+  BusinessLedgerType,
+  BusinessProduct,
   CashFlowPoint,
   Category,
   DashboardFilters,
@@ -18,6 +22,9 @@ import type {
   MultiYearPoint,
   NotificationItem,
   PaginationMeta,
+  PosOrder,
+  PosPaymentMethod,
+  PosPaymentStatus,
   SavingsContribution,
   SavingsGoal,
   SpaceType,
@@ -39,6 +46,24 @@ function resolveApiBaseUrl(): string {
 
 const API_BASE_URL = resolveApiBaseUrl();
 const TOKEN_STORAGE_KEY = 'ff_auth_token';
+
+export function resolveApiMediaUrl(url?: string | null): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/api/v1/business-media/')) {
+    if (/^https?:\/\//i.test(API_BASE_URL)) {
+      const base = API_BASE_URL.replace(/\/+$/, '');
+      const suffix = trimmed.replace(/^\/api\/v1/, '');
+      return `${base}${suffix}`;
+    }
+    return trimmed;
+  }
+  if (trimmed.startsWith('/src/assets/') || /^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
 
 export function getStoredToken(): string | null {
   try {
@@ -537,6 +562,167 @@ export const reportsApi = {
         transactions: Transaction[];
       }>
     >('/reports/income', { params });
+    return res.data.data;
+  },
+};
+
+export const businessesApi = {
+  async list(params?: { month?: number; year?: number }) {
+    const res = await apiClient.get<ApiSuccessResponse<Business[]>>('/businesses', { params });
+    return res.data.data;
+  },
+  async get(id: number, params?: { month?: number; year?: number }) {
+    const res = await apiClient.get<ApiSuccessResponse<Business>>(`/businesses/${id}`, { params });
+    return res.data.data;
+  },
+  async create(payload: {
+    name: string;
+    category?: string;
+    description?: string | null;
+    initial_capital?: number;
+    source_account_id?: number | null;
+    qris_merchant_name?: string | null;
+    qris_static_payload?: string | null;
+  }) {
+    const res = await apiClient.post<ApiSuccessResponse<Business>>('/businesses', payload);
+    return res.data.data;
+  },
+  async update(
+    id: number,
+    payload: {
+      name?: string;
+      category?: string;
+      description?: string | null;
+      qris_merchant_name?: string | null;
+      qris_static_payload?: string | null;
+      qris_image_url?: string | null;
+      qris_image_base64?: string | null;
+      qris_image_mime?: string | null;
+      clear_qris_image?: boolean;
+      is_active?: boolean;
+    }
+  ) {
+    const res = await apiClient.put<ApiSuccessResponse<Business>>(`/businesses/${id}`, payload);
+    return res.data.data;
+  },
+  async remove(id: number) {
+    await apiClient.delete(`/businesses/${id}`);
+  },
+  async products(businessId: number) {
+    const res = await apiClient.get<ApiSuccessResponse<BusinessProduct[]>>(`/businesses/${businessId}/products`);
+    return res.data.data;
+  },
+  async createProduct(
+    businessId: number,
+    payload: {
+      name: string;
+      sku?: string | null;
+      category?: string;
+      selling_price: number;
+      cost_price?: number;
+      stock?: number;
+      low_stock_threshold?: number;
+      track_stock?: boolean;
+      image_url?: string | null;
+      image_base64?: string | null;
+      image_mime?: string | null;
+    }
+  ) {
+    const res = await apiClient.post<ApiSuccessResponse<BusinessProduct>>(
+      `/businesses/${businessId}/products`,
+      payload
+    );
+    return res.data.data;
+  },
+  async updateProduct(
+    businessId: number,
+    productId: number,
+    payload: {
+      name?: string;
+      sku?: string | null;
+      category?: string;
+      selling_price?: number;
+      cost_price?: number;
+      stock?: number;
+      low_stock_threshold?: number;
+      track_stock?: boolean;
+      image_url?: string | null;
+      image_base64?: string | null;
+      image_mime?: string | null;
+      clear_image?: boolean;
+      is_active?: boolean;
+    }
+  ) {
+    const res = await apiClient.put<ApiSuccessResponse<BusinessProduct>>(
+      `/businesses/${businessId}/products/${productId}`,
+      payload
+    );
+    return res.data.data;
+  },
+  async deleteProduct(businessId: number, productId: number) {
+    await apiClient.delete(`/businesses/${businessId}/products/${productId}`);
+  },
+  async orders(businessId: number, status?: PosPaymentStatus | 'all') {
+    const res = await apiClient.get<ApiSuccessResponse<PosOrder[]>>(`/businesses/${businessId}/orders`, {
+      params: status && status !== 'all' ? { status } : undefined,
+    });
+    return res.data.data;
+  },
+  async createOrder(
+    businessId: number,
+    payload: {
+      items: Array<{ product_id: number; quantity: number }>;
+      payment_method: PosPaymentMethod;
+      customer_name?: string | null;
+      discount_amount?: number;
+      tax_percent?: number;
+      paid_amount?: number;
+      notes?: string | null;
+      idempotency_key: string;
+    }
+  ) {
+    const res = await apiClient.post<ApiSuccessResponse<PosOrder>>(
+      `/businesses/${businessId}/orders`,
+      payload,
+      {
+        headers: { 'X-Idempotency-Key': payload.idempotency_key },
+      }
+    );
+    return res.data.data;
+  },
+  async confirmOrderPayment(businessId: number, orderId: number, confirmedBy?: string) {
+    const res = await apiClient.post<ApiSuccessResponse<PosOrder>>(
+      `/businesses/${businessId}/orders/${orderId}/confirm-payment`,
+      { confirmed_by: confirmedBy }
+    );
+    return res.data.data;
+  },
+  async cancelOrder(businessId: number, orderId: number) {
+    const res = await apiClient.post<ApiSuccessResponse<PosOrder>>(
+      `/businesses/${businessId}/orders/${orderId}/cancel`
+    );
+    return res.data.data;
+  },
+  async ledger(businessId: number) {
+    const res = await apiClient.get<ApiSuccessResponse<BusinessLedgerEntry[]>>(
+      `/businesses/${businessId}/ledger`
+    );
+    return res.data.data;
+  },
+  async createLedgerEntry(
+    businessId: number,
+    payload: {
+      type: Exclude<BusinessLedgerType, 'sale'>;
+      amount: number;
+      entry_date: string;
+      category: string;
+      notes?: string | null;
+      account_id?: number | null;
+    }
+  ) {
+    const res = await apiClient.post<
+      ApiSuccessResponse<{ entry: BusinessLedgerEntry; business: Business }>
+    >(`/businesses/${businessId}/ledger`, payload);
     return res.data.data;
   },
 };

@@ -21,6 +21,11 @@ export function getDbState(): DatabaseState {
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       const parsed = JSON.parse(raw) as DatabaseState;
       parsed.password_resets ??= [];
+      parsed.businesses ??= [];
+      parsed.business_products ??= [];
+      parsed.pos_orders ??= [];
+      parsed.pos_order_items ??= [];
+      parsed.business_ledger_entries ??= [];
       recalculateAllAccountBalances(parsed);
       memoryState = parsed;
       return memoryState;
