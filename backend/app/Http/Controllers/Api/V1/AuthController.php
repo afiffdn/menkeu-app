@@ -204,9 +204,17 @@ HTML;
                 'email' => $email,
                 'error' => $e->getMessage(),
             ]);
+            error_log('[ResetPasswordMailError] '.$e->getMessage());
+
+            $detail = trim(preg_replace('/\s+/', ' ', strip_tags($e->getMessage())) ?? '');
+            if (strlen($detail) > 220) {
+                $detail = substr($detail, 0, 220).'...';
+            }
 
             return $this->error(
-                'Gagal mengirim email konfirmasi. Jika deploy di Railway Free/Trial, port SMTP diblokir — gunakan BREVO_API_KEY atau RESEND_API_KEY di Variables.',
+                $detail !== ''
+                    ? 'Gagal mengirim email konfirmasi: '.$detail
+                    : 'Gagal mengirim email konfirmasi. Periksa konfigurasi BREVO_API_KEY atau RESEND_API_KEY di Railway Variables.',
                 503
             );
         }
@@ -216,10 +224,12 @@ HTML;
 
     private function deliverResetEmail(string $toEmail, string $toName, string $subject, string $htmlBody): void
     {
-        $fromAddress = (string) config('mail.from.address', 'noreply@familyfinance.id');
-        $fromName = (string) config('mail.from.name', 'Family Finance');
+        $trimEnv = static fn (mixed $val, string $default = ''): string => trim((string) ($val ?? $default), " \t\n\r\0\x0B\"'");
 
-        $brevoKey = trim((string) config('mail.brevo_api_key', ''));
+        $fromAddress = $trimEnv(config('mail.from.address'), 'noreply@familyfinance.id');
+        $fromName = $trimEnv(config('mail.from.name'), 'Family Finance');
+
+        $brevoKey = $trimEnv(config('mail.brevo_api_key'));
         if ($brevoKey !== '') {
             $response = Http::timeout(15)
                 ->withHeaders([
@@ -242,13 +252,14 @@ HTML;
                 ]);
 
             if ($response->failed()) {
-                throw new \RuntimeException('Brevo API error ('.$response->status().'): '.$response->body());
+                $providerMsg = $response->json('message') ?: $response->body();
+                throw new \RuntimeException('Brevo (HTTP '.$response->status().'): '.$providerMsg);
             }
 
             return;
         }
 
-        $resendKey = trim((string) config('mail.resend_api_key', ''));
+        $resendKey = $trimEnv(config('mail.resend_api_key'));
         if ($resendKey !== '') {
             $response = Http::timeout(15)
                 ->withToken($resendKey)
@@ -261,7 +272,8 @@ HTML;
                 ]);
 
             if ($response->failed()) {
-                throw new \RuntimeException('Resend API error ('.$response->status().'): '.$response->body());
+                $providerMsg = $response->json('message') ?: $response->body();
+                throw new \RuntimeException('Resend (HTTP '.$response->status().'): '.$providerMsg);
             }
 
             return;
