@@ -23,6 +23,11 @@ Route::prefix('v1')->group(function () {
         Route::post('/auth/login', [AuthController::class, 'login']);
     });
 
+    Route::middleware('throttle:10,1')->group(function () {
+        Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword']);
+        Route::post('/auth/reset-password', [AuthController::class, 'resetPassword']);
+    });
+
     // Browser-friendly token-authenticated file download & export links
     Route::get('/transactions/export', [TransactionController::class, 'export']);
     Route::get('/attachments/{attachment}', [TransactionController::class, 'downloadAttachment']);

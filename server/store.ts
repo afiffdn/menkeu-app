@@ -20,6 +20,7 @@ export function getDbState(): DatabaseState {
     try {
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       const parsed = JSON.parse(raw) as DatabaseState;
+      parsed.password_resets ??= [];
       recalculateAllAccountBalances(parsed);
       memoryState = parsed;
       return memoryState;

@@ -240,10 +240,18 @@ export interface NotificationRecord {
   created_at: string;
 }
 
+export interface PasswordResetRecord {
+  email: string;
+  token_hash: string;
+  expires_at: string;
+  created_at: string;
+}
+
 export interface DatabaseState {
   nextIds: Record<string, number>;
   users: UserRecord[];
   tokens: TokenRecord[];
+  password_resets: PasswordResetRecord[];
   families: FamilyRecord[];
   family_members: FamilyMemberRecord[];
   accounts: AccountRecord[];

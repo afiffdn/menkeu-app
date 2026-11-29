@@ -82,6 +82,7 @@ export function createDemoSeedState(): DatabaseState {
       },
     ],
     tokens: [],
+    password_resets: [],
     families: [
       {
         id: 1,

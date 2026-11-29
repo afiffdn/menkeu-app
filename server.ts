@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -306,6 +307,111 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Login berhasil', result);
   });
 
+  api.post('/auth/forgot-password', rateLimit(10, 60_000), (req, res) => {
+    const emailRaw = String(req.body?.email ?? '').trim().toLowerCase();
+    if (!emailRaw || !emailRaw.includes('@')) {
+      return sendError(res, 'Validasi gagal', 422, {
+        email: ['Format email tidak valid.'],
+      });
+    }
+
+    const genericMessage =
+      'Jika email terdaftar, tautan konfirmasi atur ulang kata sandi telah dikirim ke email Anda.';
+
+    const outboxInfo = mutateDb((state) => {
+      const user = state.users.find((u) => u.email.toLowerCase() === emailRaw);
+      if (!user) return null;
+
+      const plainToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(plainToken).digest('hex');
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+
+      state.password_resets = state.password_resets.filter((r) => r.email !== emailRaw);
+      state.password_resets.push({
+        email: emailRaw,
+        token_hash: tokenHash,
+        created_at: now.toISOString(),
+        expires_at: expiresAt,
+      });
+
+      const appBase =
+        process.env.APP_URL && /^https?:\/\//i.test(process.env.APP_URL) && !process.env.APP_URL.includes('MY_APP_URL')
+          ? process.env.APP_URL.replace(/\/+$/, '')
+          : 'http://localhost:3000';
+      const resetUrl = `${appBase}/reset-password?token=${encodeURIComponent(plainToken)}&email=${encodeURIComponent(emailRaw)}`;
+
+      return {
+        email: emailRaw,
+        name: user.name,
+        resetUrl,
+        expiresAt,
+        sentAt: now.toISOString(),
+      };
+    });
+
+    if (outboxInfo) {
+      try {
+        const outboxDir = path.resolve(process.cwd(), '.data');
+        if (!fs.existsSync(outboxDir)) {
+          fs.mkdirSync(outboxDir, { recursive: true });
+        }
+        fs.writeFileSync(path.join(outboxDir, 'mail_outbox.json'), JSON.stringify(outboxInfo, null, 2), 'utf8');
+      } catch {
+        // Ignore outbox preview log write errors
+      }
+    }
+
+    return sendSuccess(res, genericMessage, null);
+  });
+
+  api.post('/auth/reset-password', rateLimit(10, 60_000), (req, res) => {
+    const emailRaw = String(req.body?.email ?? '').trim().toLowerCase();
+    const tokenRaw = String(req.body?.token ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    const passwordConfirmation = String(req.body?.password_confirmation ?? '');
+
+    const errors: Record<string, string[]> = {};
+    if (!emailRaw || !emailRaw.includes('@')) errors.email = ['Format email tidak valid.'];
+    if (!tokenRaw || tokenRaw.length < 10) errors.token = ['Token konfirmasi wajib diisi.'];
+    if (password.length < 6) errors.password = ['Kata sandi baru minimal 6 karakter.'];
+    if (password !== passwordConfirmation) errors.password_confirmation = ['Konfirmasi kata sandi tidak cocok.'];
+    if (Object.keys(errors).length > 0) return sendError(res, 'Validasi gagal', 422, errors);
+
+    try {
+      mutateDb((state) => {
+        const record = state.password_resets.find((r) => r.email === emailRaw);
+        const submittedHash = crypto.createHash('sha256').update(tokenRaw).digest('hex');
+        const isExpired = !record || new Date(record.expires_at).getTime() <= Date.now();
+        const isTokenMatch =
+          record &&
+          record.token_hash.length === submittedHash.length &&
+          crypto.timingSafeEqual(Buffer.from(record.token_hash, 'utf8'), Buffer.from(submittedHash, 'utf8'));
+
+        if (!record || isExpired || !isTokenMatch) {
+          throw new DomainError('Tautan atau token konfirmasi tidak valid atau sudah kedaluwarsa.', 422, {
+            token: ['Tautan atau token konfirmasi tidak valid atau sudah kedaluwarsa.'],
+          });
+        }
+
+        const user = state.users.find((u) => u.email.toLowerCase() === emailRaw);
+        if (!user) {
+          state.password_resets = state.password_resets.filter((r) => r.email !== emailRaw);
+          throw new DomainError('Akun pengguna tidak ditemukan.', 404);
+        }
+
+        user.password_hash = hashPassword(password);
+        state.password_resets = state.password_resets.filter((r) => r.email !== emailRaw);
+        state.tokens = state.tokens.filter((t) => t.user_id !== user.id);
+      });
+
+      return sendSuccess(res, 'Kata sandi berhasil diperbarui. Silakan masuk dengan kata sandi baru Anda.', null);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal memperbarui kata sandi.', 500);
+    }
+  });
+
   api.post('/auth/logout', requireAuth, (req: AuthedRequest, res) => {
     mutateDb((state) => {
       state.tokens = state.tokens.filter((t) => t.token !== req.authToken);
@@ -498,25 +604,35 @@ async function bootstrapServer() {
 
   api.post('/families/:id/members', requireAuth, (req: AuthedRequest, res) => {
     const familyId = Number(req.params.id);
-    const { name, email, role, relationship, can_view_private } = req.body ?? {};
+    const { name, email, role, relationship, can_view_private, password } = req.body ?? {};
+    const errors: Record<string, string[]> = {};
     if (!email || !String(email).includes('@')) {
-      return sendError(res, 'Validasi gagal', 422, { email: ['Email anggota wajib valid.'] });
+      errors.email = ['Email anggota wajib valid.'];
+    }
+    const rawPassword = typeof password === 'string' && password.trim().length > 0 ? password : null;
+    if (rawPassword !== null && rawPassword.length < 6) {
+      errors.password = ['Password awal minimal 6 karakter.'];
+    }
+    if (Object.keys(errors).length > 0) {
+      return sendError(res, 'Validasi gagal', 422, errors);
     }
     const validRoles: FamilyRole[] = ['admin', 'member', 'viewer'];
     const targetRole: FamilyRole = validRoles.includes(role) ? role : 'member';
 
     try {
-      const fam = mutateDb((state) => {
+      const outcome = mutateDb((state) => {
         assertCanManageFamily(state, req.userId!, familyId, ['owner', 'admin']);
         const normalizedEmail = String(email).trim().toLowerCase();
         let targetUser = state.users.find((u) => u.email.toLowerCase() === normalizedEmail);
         const now = new Date().toISOString();
+        let createdNewUser = false;
         if (!targetUser) {
+          const passwordToUse = rawPassword ?? crypto.randomBytes(16).toString('hex');
           targetUser = {
             id: nextId(state, 'users'),
             name: String(name || normalizedEmail.split('@')[0]).trim(),
             email: normalizedEmail,
-            password_hash: hashPassword('Demo1234!'),
+            password_hash: hashPassword(passwordToUse),
             phone: null,
             occupation: null,
             birth_date: null,
@@ -526,6 +642,7 @@ async function bootstrapServer() {
             created_at: now,
           };
           state.users.push(targetUser);
+          createdNewUser = true;
         }
         if (state.family_members.some((m) => m.family_id === familyId && m.user_id === targetUser!.id)) {
           throw new DomainError('Pengguna sudah menjadi anggota keluarga ini.', 422, {
@@ -541,9 +658,17 @@ async function bootstrapServer() {
           can_view_private: Boolean(can_view_private),
           joined_at: now,
         });
-        return hydrateFamily(state, familyId);
+        return {
+          family: hydrateFamily(state, familyId),
+          createdNewUser,
+        };
       });
-      return sendSuccess(res, 'Anggota keluarga berhasil ditambahkan', fam, 201);
+      const message = outcome.createdNewUser
+        ? rawPassword
+          ? 'Anggota keluarga baru berhasil ditambahkan dengan password awal yang ditentukan.'
+          : 'Anggota keluarga baru berhasil ditambahkan. Anggota dapat menggunakan fitur Lupa Password untuk membuat kata sandi.'
+        : 'Anggota keluarga berhasil ditambahkan (menggunakan akun yang sudah terdaftar).';
+      return sendSuccess(res, message, outcome.family, 201);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
       return sendError(res, 'Gagal menambahkan anggota.', 500);

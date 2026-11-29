@@ -2,10 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { MapPin, Pencil, Phone, Shield, Trash2, User, UserPlus, Users } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, MapPin, Pencil, Phone, Shield, Trash2, User, UserPlus, Users, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { extractApiError, familyApi } from '../services/api';
 import type { Family, FamilyMember, FamilyRole } from '../types/finance';
+import { buildInviteMemberPayload, inviteMemberSchema, type InviteMemberFormInput, type InviteMemberFormValues } from '../utils/authSchemas';
 import { formatDateID, getRoleLabel } from '../utils/finance';
 import {
   Button,
@@ -27,23 +28,17 @@ const familySchema = z.object({
   description: z.string().optional(),
 });
 
-const inviteSchema = z.object({
-  name: z.string().min(2, 'Nama anggota wajib diisi'),
-  email: z.string().email('Format email tidak valid'),
-  relationship: z.string().optional(),
-  role: z.enum(['admin', 'member', 'viewer']),
-  can_view_private: z.boolean().default(false),
-});
-
 export function FamilyPage() {
   const { user, refreshProfile } = useAuth();
   const [families, setFamilies] = useState<Family[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [inviteSuccess, setInviteSuccess] = useState<string | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [showInvitePassword, setShowInvitePassword] = useState(false);
 
   const createForm = useForm<z.input<typeof familySchema>, unknown, z.output<typeof familySchema>>({
     resolver: zodResolver(familySchema),
@@ -55,9 +50,9 @@ export function FamilyPage() {
     defaultValues: { name: '', head_of_family: '', city: '', phone: '', address: '', description: '' },
   });
 
-  const inviteForm = useForm<z.input<typeof inviteSchema>, unknown, z.output<typeof inviteSchema>>({
-    resolver: zodResolver(inviteSchema),
-    defaultValues: { name: '', email: '', relationship: '', role: 'member', can_view_private: false },
+  const inviteForm = useForm<InviteMemberFormInput, unknown, InviteMemberFormValues>({
+    resolver: zodResolver(inviteMemberSchema),
+    defaultValues: { name: '', email: '', relationship: '', role: 'member', can_view_private: false, password: '' },
   });
 
   const loadFamilies = useCallback(async () => {
@@ -132,15 +127,16 @@ export function FamilyPage() {
     }
   };
 
-  const handleInvite = async (values: z.output<typeof inviteSchema>) => {
+  const handleInvite = async (values: InviteMemberFormValues) => {
     if (!primaryFamily) return;
+    setError(null);
+    setInviteSuccess(null);
     try {
-      await familyApi.inviteMember(primaryFamily.id, {
-        ...values,
-        relationship: values.relationship?.trim() || null,
-      });
+      const result = await familyApi.inviteMember(primaryFamily.id, buildInviteMemberPayload(values));
       setInviteOpen(false);
+      setShowInvitePassword(false);
       inviteForm.reset();
+      setInviteSuccess(result.message);
       await refreshProfile();
       await loadFamilies();
     } catch (err) {
@@ -214,6 +210,23 @@ export function FamilyPage() {
       </div>
 
       {error && <ErrorBanner message={error} onRetry={loadFamilies} />}
+
+      {inviteSuccess && (
+        <div className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <span>{inviteSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setInviteSuccess(null)}
+            aria-label="Tutup pemberitahuan"
+            className="text-emerald-700 hover:text-emerald-900 p-0.5 rounded cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <Card className="p-8 text-center text-xs text-slate-500">Memuat data keluarga...</Card>
@@ -463,7 +476,14 @@ export function FamilyPage() {
       </Modal>
 
       {/* Invite Member Modal */}
-      <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Undang Anggota Keluarga">
+      <Modal
+        open={inviteOpen}
+        onClose={() => {
+          setInviteOpen(false);
+          setShowInvitePassword(false);
+        }}
+        title="Undang Anggota Keluarga"
+      >
         <form onSubmit={inviteForm.handleSubmit(handleInvite)} className="space-y-4">
           <Input
             label="Nama Lengkap"
@@ -490,8 +510,47 @@ export function FamilyPage() {
               <option value="viewer">Viewer</option>
             </Select>
           </div>
+          <div className="space-y-1.5">
+            <label htmlFor="invite-password" className="block text-xs font-medium text-slate-700">
+              Password Awal (Opsional)
+            </label>
+            <div className="relative">
+              <input
+                id="invite-password"
+                type={showInvitePassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                placeholder="Minimal 6 karakter untuk anggota baru"
+                className={`w-full h-10 pl-3 pr-10 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 ${
+                  inviteForm.formState.errors.password ? 'border-red-500' : 'border-slate-200'
+                }`}
+                {...inviteForm.register('password')}
+              />
+              <button
+                type="button"
+                onClick={() => setShowInvitePassword((prev) => !prev)}
+                aria-label={showInvitePassword ? 'Sembunyikan password awal' : 'Tampilkan password awal'}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                {showInvitePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            {inviteForm.formState.errors.password ? (
+              <p className="text-xs text-red-600">{inviteForm.formState.errors.password.message}</p>
+            ) : (
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Isi jika email belum terdaftar agar anggota langsung bisa login. Kosongkan jika anggota sudah punya akun atau ingin mengatur password lewat Lupa Password.
+              </p>
+            )}
+          </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-            <Button type="button" variant="outline" onClick={() => setInviteOpen(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setInviteOpen(false);
+                setShowInvitePassword(false);
+              }}
+            >
               Batal
             </Button>
             <Button type="submit" disabled={inviteForm.formState.isSubmitting}>

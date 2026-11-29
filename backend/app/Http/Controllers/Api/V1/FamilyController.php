@@ -95,12 +95,26 @@ class FamilyController extends ApiController
             'role' => ['required', Rule::in(['admin', 'member', 'viewer'])],
             'relationship' => ['nullable', 'string', 'max:60'],
             'can_view_private' => ['boolean'],
+            'password' => ['nullable', 'string', 'min:6', 'max:100'],
         ]);
 
-        $targetUser = User::query()->firstOrCreate(
-            ['email' => strtolower($validated['email'])],
-            ['name' => $validated['name'], 'password' => Hash::make(str()->random(16)), 'currency' => 'IDR']
-        );
+        $normalizedEmail = strtolower(trim($validated['email']));
+        $targetUser = User::query()->where('email', $normalizedEmail)->first();
+        $createdNewUser = false;
+
+        if (! $targetUser) {
+            $rawPassword = ! empty($validated['password'])
+                ? $validated['password']
+                : str()->random(24);
+
+            $targetUser = User::query()->create([
+                'name' => trim($validated['name']),
+                'email' => $normalizedEmail,
+                'password' => Hash::make($rawPassword),
+                'currency' => 'IDR',
+            ]);
+            $createdNewUser = true;
+        }
 
         if ($family->members()->where('user_id', $targetUser->id)->exists()) {
             return $this->error('Pengguna sudah menjadi anggota keluarga ini.', 422);
@@ -114,7 +128,13 @@ class FamilyController extends ApiController
             'can_view_private' => (bool) ($validated['can_view_private'] ?? false),
         ]);
 
-        return $this->success('Anggota keluarga berhasil ditambahkan', new FamilyResource($family->fresh('members.user')), 201);
+        $message = $createdNewUser
+            ? (! empty($validated['password'])
+                ? 'Anggota keluarga baru berhasil ditambahkan dengan password awal yang ditentukan.'
+                : 'Anggota keluarga baru berhasil ditambahkan. Anggota dapat menggunakan fitur Lupa Password untuk membuat kata sandi.')
+            : 'Anggota keluarga berhasil ditambahkan (menggunakan akun yang sudah terdaftar).';
+
+        return $this->success($message, new FamilyResource($family->fresh('members.user')), 201);
     }
 
     public function updateMember(Request $request, Family $family, int $memberId): JsonResponse

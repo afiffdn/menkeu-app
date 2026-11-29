@@ -136,6 +136,19 @@ export const authApi = {
     const res = await apiClient.put<ApiSuccessResponse<User>>('/auth/me', payload);
     return res.data.data;
   },
+  async forgotPassword(payload: { email: string }) {
+    const res = await apiClient.post<ApiSuccessResponse<null>>('/auth/forgot-password', payload);
+    return res.data.message;
+  },
+  async resetPassword(payload: {
+    email: string;
+    token: string;
+    password: string;
+    password_confirmation: string;
+  }) {
+    const res = await apiClient.post<ApiSuccessResponse<null>>('/auth/reset-password', payload);
+    return res.data.message;
+  },
 };
 
 export const dashboardApi = {
@@ -433,10 +446,14 @@ export const familyApi = {
       role: FamilyRole;
       relationship?: string | null;
       can_view_private?: boolean;
+      password?: string;
     }
   ) {
     const res = await apiClient.post<ApiSuccessResponse<Family>>(`/families/${familyId}/members`, payload);
-    return res.data.data;
+    return {
+      family: res.data.data,
+      message: res.data.message,
+    };
   },
   async updateMember(
     familyId: number,

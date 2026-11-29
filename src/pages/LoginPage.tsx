@@ -55,9 +55,17 @@ export function LoginPage() {
         />
 
         <div className="space-y-1.5">
-          <label htmlFor="login-password" className="block text-xs font-medium text-slate-700">
-            Kata Sandi
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="login-password" className="block text-xs font-medium text-slate-700">
+              Kata Sandi
+            </label>
+            <Link
+              to="/forgot-password"
+              className="text-xs font-medium text-emerald-700 hover:text-emerald-800 hover:underline"
+            >
+              Lupa kata sandi?
+            </Link>
+          </div>
           <div className="relative">
             <input
               id="login-password"
