@@ -14,6 +14,7 @@ use App\Services\TransactionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\PersonalAccessToken;
@@ -218,7 +219,8 @@ class TransactionController extends ApiController
             ->when($request->filled('end_date'), fn ($q) => $q->whereDate('transaction_date', '<=', $request->query('end_date')))
             ->when($request->filled('search'), function ($q) use ($request) {
                 $term = '%'.$request->query('search').'%';
-                $q->where(fn ($sq) => $sq->where('notes', 'like', $term)->orWhere('reference_code', 'like', $term));
+                $likeOperator = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
+                $q->where(fn ($sq) => $sq->where('notes', $likeOperator, $term)->orWhere('reference_code', $likeOperator, $term));
             })
             ->latest('transaction_date')
             ->latest('id');

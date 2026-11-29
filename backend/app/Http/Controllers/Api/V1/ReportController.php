@@ -7,6 +7,7 @@ use App\Models\Transaction;
 use App\Services\ReportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class ReportController extends ApiController
 {
@@ -168,8 +169,14 @@ class ReportController extends ApiController
         $currentYear = (int) now()->year;
         $currentMonth = (int) now()->month;
 
+        $yearExpr = match (DB::getDriverName()) {
+            'pgsql' => 'DISTINCT EXTRACT(YEAR FROM transaction_date)::int as yr',
+            'sqlite' => "DISTINCT CAST(strftime('%Y', transaction_date) AS INTEGER) as yr",
+            default => 'DISTINCT YEAR(transaction_date) as yr',
+        };
+
         $txYears = $this->reports->scopeVisible(Transaction::query(), $request->user(), 'all')
-            ->selectRaw('DISTINCT YEAR(transaction_date) as yr')
+            ->selectRaw($yearExpr)
             ->pluck('yr')
             ->map(fn ($y) => (int) $y)
             ->filter(fn (int $y) => $y >= 1970 && $y <= 2150)

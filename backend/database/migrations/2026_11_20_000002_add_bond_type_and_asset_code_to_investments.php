@@ -19,6 +19,11 @@ return new class extends Migration {
             DB::statement(
                 "ALTER TABLE `investments` MODIFY `type` ENUM('digital_gold','mutual_fund','stock','bond','deposit','other') NOT NULL"
             );
+        } elseif ($driver === 'pgsql') {
+            DB::statement('ALTER TABLE investments DROP CONSTRAINT IF EXISTS investments_type_check');
+            DB::statement(
+                "ALTER TABLE investments ADD CONSTRAINT investments_type_check CHECK (type IN ('digital_gold','mutual_fund','stock','bond','deposit','other'))"
+            );
         } else {
             Schema::table('investments', function (Blueprint $table) {
                 $table->string('type', 32)->change();
@@ -41,6 +46,12 @@ return new class extends Migration {
             );
             DB::statement(
                 "ALTER TABLE `investments` MODIFY `type` ENUM('digital_gold','mutual_fund','stock','deposit','other') NOT NULL"
+            );
+        } elseif ($driver === 'pgsql') {
+            DB::statement("UPDATE investments SET type = 'other' WHERE type = 'bond'");
+            DB::statement('ALTER TABLE investments DROP CONSTRAINT IF EXISTS investments_type_check');
+            DB::statement(
+                "ALTER TABLE investments ADD CONSTRAINT investments_type_check CHECK (type IN ('digital_gold','mutual_fund','stock','deposit','other'))"
             );
         }
     }
