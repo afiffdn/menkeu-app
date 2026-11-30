@@ -382,7 +382,9 @@ export type BusinessLedgerType = 'sale' | 'capital_in' | 'expense' | 'profit_wit
 export interface Business {
   id: number;
   user_id: number;
+  family_id?: number | null;
   owner_name: string;
+  can_edit?: boolean;
   name: string;
   category: string;
   description?: string | null;
@@ -478,4 +480,39 @@ export interface BusinessLedgerEntry {
   linked_transaction_id?: number | null;
   created_at: string;
 }
+
+export type BusinessAuditLogAction =
+  | 'business_created'
+  | 'business_updated'
+  | 'business_deactivated'
+  | 'product_created'
+  | 'product_updated'
+  | 'product_deleted'
+  | 'stock_adjusted'
+  | 'pos_order_created'
+  | 'pos_order_paid'
+  | 'pos_order_cancelled'
+  | 'ledger_entry_created';
+
+export interface BusinessAuditChangeItem {
+  field: string;
+  label: string;
+  from: string | null;
+  to: string | null;
+}
+
+export interface BusinessAuditLog {
+  id: number;
+  business_id: number;
+  user_id: number;
+  actor_name: string;
+  actor_relationship?: string | null;
+  action: BusinessAuditLogAction;
+  entity_type: 'business' | 'product' | 'order' | 'ledger';
+  entity_id?: number | null;
+  summary: string;
+  changes: BusinessAuditChangeItem[];
+  created_at: string;
+}
+
 

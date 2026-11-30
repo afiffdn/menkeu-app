@@ -26,6 +26,7 @@ export function getDbState(): DatabaseState {
       parsed.pos_orders ??= [];
       parsed.pos_order_items ??= [];
       parsed.business_ledger_entries ??= [];
+      parsed.business_audit_logs ??= [];
       recalculateAllAccountBalances(parsed);
       memoryState = parsed;
       return memoryState;

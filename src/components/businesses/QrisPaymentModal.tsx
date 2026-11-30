@@ -9,6 +9,7 @@ import { Button, Modal } from '../ui/Primitives';
 interface QrisPaymentModalProps {
   open: boolean;
   order: PosOrder | null;
+  canEdit?: boolean;
   onClose: () => void;
   onOrderUpdated: (updated: PosOrder) => void;
 }
@@ -16,6 +17,7 @@ interface QrisPaymentModalProps {
 export function QrisPaymentModal({
   open,
   order,
+  canEdit = true,
   onClose,
   onOrderUpdated,
 }: QrisPaymentModalProps) {
@@ -277,7 +279,7 @@ export function QrisPaymentModal({
         </div>
 
         {/* Actions */}
-        {isPending ? (
+        {isPending && canEdit ? (
           <div className="flex flex-col gap-2 pt-1">
             <Button onClick={handleConfirm} disabled={confirming || cancelling} className="w-full">
               <CheckCircle2 className="w-4 h-4" />

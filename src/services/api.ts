@@ -7,6 +7,7 @@ import type {
   Bill,
   Budget,
   Business,
+  BusinessAuditLog,
   BusinessLedgerEntry,
   BusinessLedgerType,
   BusinessProduct,
@@ -761,6 +762,12 @@ export const businessesApi = {
     const res = await apiClient.post<
       ApiSuccessResponse<{ entry: BusinessLedgerEntry; business: Business }>
     >(`/businesses/${businessId}/ledger`, payload);
+    return res.data.data;
+  },
+  async auditLogs(businessId: number) {
+    const res = await apiClient.get<ApiSuccessResponse<BusinessAuditLog[]>>(
+      `/businesses/${businessId}/audit-logs`
+    );
     return res.data.data;
   },
 };

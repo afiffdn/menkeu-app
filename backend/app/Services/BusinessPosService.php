@@ -3,12 +3,16 @@
 namespace App\Services;
 
 use App\Models\Business;
+use App\Models\BusinessAuditLog;
 use App\Models\BusinessLedgerEntry;
 use App\Models\BusinessProduct;
 use App\Models\Category;
+use App\Models\FamilyMember;
+use App\Models\Notification;
 use App\Models\PosOrder;
 use App\Models\PosOrderItem;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
@@ -20,7 +24,163 @@ class BusinessPosService
         private readonly TransactionService $transactions,
     ) {}
 
-    public function serializeBusiness(Business $biz, int $month, int $year): array
+    public function formatIDRPlain(float|int|string $amount): string
+    {
+        return 'Rp'.number_format((float) $amount, 0, ',', '.');
+    }
+
+    public function resolveBusinessFamilyId(Business $biz): ?int
+    {
+        if (! empty($biz->family_id)) {
+            return (int) $biz->family_id;
+        }
+
+        $famId = FamilyMember::query()->where('user_id', $biz->user_id)->value('family_id');
+
+        return $famId ? (int) $famId : null;
+    }
+
+    public function canViewBusiness(User $user, Business $biz): bool
+    {
+        if ((int) $biz->user_id === (int) $user->id) {
+            return true;
+        }
+
+        $famId = $this->resolveBusinessFamilyId($biz);
+        if (! $famId) {
+            return false;
+        }
+
+        return FamilyMember::query()
+            ->where('family_id', $famId)
+            ->where('user_id', $user->id)
+            ->exists();
+    }
+
+    public function canEditBusiness(User $user, Business $biz): bool
+    {
+        $famId = $this->resolveBusinessFamilyId($biz);
+        $membership = $famId
+            ? FamilyMember::query()
+                ->where('family_id', $famId)
+                ->where('user_id', $user->id)
+                ->first()
+            : null;
+
+        if ((int) $biz->user_id === (int) $user->id) {
+            return $membership ? $membership->role !== 'viewer' : true;
+        }
+
+        if (! $membership) {
+            return false;
+        }
+
+        return $membership->role !== 'viewer';
+    }
+
+    public function accessibleBusinessesQuery(User $user): Builder
+    {
+        $familyIds = FamilyMember::query()
+            ->where('user_id', $user->id)
+            ->pluck('family_id')
+            ->all();
+
+        $coMemberUserIds = ! empty($familyIds)
+            ? FamilyMember::query()
+                ->whereIn('family_id', $familyIds)
+                ->pluck('user_id')
+                ->unique()
+                ->all()
+            : [];
+
+        return Business::query()->where(function (Builder $q) use ($user, $familyIds, $coMemberUserIds) {
+            $q->where('user_id', $user->id);
+
+            if (! empty($familyIds)) {
+                $q->orWhereIn('family_id', $familyIds);
+            }
+
+            if (! empty($coMemberUserIds)) {
+                $q->orWhere(function (Builder $legacy) use ($coMemberUserIds) {
+                    $legacy->whereNull('family_id')->whereIn('user_id', $coMemberUserIds);
+                });
+            }
+        });
+    }
+
+    public function recordAuditLog(
+        Business $biz,
+        ?User $actor,
+        string $action,
+        string $entityType,
+        ?int $entityId,
+        string $summary,
+        array $changes = [],
+        bool $notifyOtherMembers = true
+    ): ?BusinessAuditLog {
+        $actorId = $actor?->id ?? $biz->user_id;
+        if (! $actorId) {
+            return null;
+        }
+
+        $log = BusinessAuditLog::query()->create([
+            'business_id' => $biz->id,
+            'user_id' => $actorId,
+            'action' => $action,
+            'entity_type' => $entityType,
+            'entity_id' => $entityId,
+            'summary' => $summary,
+            'changes' => $changes,
+        ]);
+
+        if ($notifyOtherMembers) {
+            $famId = $this->resolveBusinessFamilyId($biz);
+            if ($famId) {
+                $actorName = $actor?->name ?? User::query()->whereKey($actorId)->value('name') ?? 'Anggota Keluarga';
+                $otherMemberIds = FamilyMember::query()
+                    ->where('family_id', $famId)
+                    ->where('user_id', '!=', $actorId)
+                    ->pluck('user_id');
+
+                foreach ($otherMemberIds as $memberUserId) {
+                    Notification::query()->create([
+                        'user_id' => $memberUserId,
+                        'title' => "Pembaruan Usaha: {$biz->name}",
+                        'message' => "{$actorName}: {$summary}",
+                        'type' => 'info',
+                        'is_read' => false,
+                    ]);
+                }
+            }
+        }
+
+        return $log;
+    }
+
+    public function serializeAuditLog(BusinessAuditLog $log, ?Business $biz = null): array
+    {
+        $log->loadMissing('user');
+        $famId = $biz ? $this->resolveBusinessFamilyId($biz) : ($log->business ? $this->resolveBusinessFamilyId($log->business) : null);
+        $relationship = $famId
+            ? FamilyMember::query()->where('family_id', $famId)->where('user_id', $log->user_id)->value('relationship')
+            : null;
+
+        return [
+            'id' => $log->id,
+            'business_id' => $log->business_id,
+            'user_id' => $log->user_id,
+            'actor_name' => $log->user?->name ?? 'Pengguna',
+            'actor_relationship' => $relationship,
+            'action' => $log->action,
+            'entity_type' => $log->entity_type,
+            'entity_id' => $log->entity_id,
+            'summary' => $log->summary,
+            'changes' => $log->changes ?? [],
+            'created_at' => $log->created_at?->toIso8601String(),
+        ];
+    }
+
+    public function serializeBusiness(Business $biz, int $month, int $year, ?User $viewer = null): array
     {
         $products = BusinessProduct::query()
             ->where('business_id', $biz->id)
@@ -67,7 +227,9 @@ class BusinessPosService
         return [
             'id' => $biz->id,
             'user_id' => $biz->user_id,
+            'family_id' => $this->resolveBusinessFamilyId($biz),
             'owner_name' => $biz->user?->name ?? 'Pemilik',
+            'can_edit' => $viewer ? $this->canEditBusiness($viewer, $biz) : true,
             'name' => $biz->name,
             'category' => $biz->category,
             'description' => $biz->description,
@@ -178,9 +340,8 @@ class BusinessPosService
 
     public function getOverviewForUser(User $user, int $month, int $year): array
     {
-        $businesses = Business::query()
+        $businesses = $this->accessibleBusinessesQuery($user)
             ->with('user')
-            ->where('user_id', $user->id)
             ->where('is_active', true)
             ->get();
 
@@ -191,7 +352,7 @@ class BusinessPosService
         $pendingQris = 0;
 
         foreach ($businesses as $biz) {
-            $summary = $this->serializeBusiness($biz, $month, $year);
+            $summary = $this->serializeBusiness($biz, $month, $year, $user);
             $totalCash += $summary['cash_balance'];
             $totalInventory += $summary['inventory_value'];
             $monthlyRevenue += $summary['monthly_revenue'];
@@ -211,7 +372,12 @@ class BusinessPosService
 
     public function createBusiness(User $user, array $data): Business
     {
-        return DB::transaction(function () use ($user, $data) {
+        $familyMembership = FamilyMember::query()->where('user_id', $user->id)->first();
+        if ($familyMembership && $familyMembership->role === 'viewer') {
+            throw new AccessDeniedHttpException('Role Viewer tidak dapat menambahkan unit usaha baru.');
+        }
+
+        return DB::transaction(function () use ($user, $data, $familyMembership) {
             $initialCapital = max(0, round((float) ($data['initial_capital'] ?? 0), 2));
             $today = now()->format('Y-m-d');
             $linkedTxId = null;
@@ -234,6 +400,7 @@ class BusinessPosService
 
             $biz = Business::query()->create([
                 'user_id' => $user->id,
+                'family_id' => $familyMembership?->family_id,
                 'name' => trim($data['name']),
                 'category' => trim((string) ($data['category'] ?? 'Umum')) ?: 'Umum',
                 'description' => isset($data['description']) ? (trim((string) $data['description']) ?: null) : null,
@@ -259,14 +426,32 @@ class BusinessPosService
                 ]);
             }
 
+            $changes = [
+                ['field' => 'name', 'label' => 'Nama Usaha', 'from' => null, 'to' => $biz->name],
+                ['field' => 'category', 'label' => 'Kategori', 'from' => null, 'to' => $biz->category],
+            ];
+            if ($initialCapital > 0) {
+                $changes[] = ['field' => 'initial_capital', 'label' => 'Modal Awal', 'from' => null, 'to' => $this->formatIDRPlain($initialCapital)];
+            }
+
+            $this->recordAuditLog(
+                $biz,
+                $user,
+                'business_created',
+                'business',
+                $biz->id,
+                "Membuat unit usaha baru \"{$biz->name}\"".($initialCapital > 0 ? " dengan modal awal {$this->formatIDRPlain($initialCapital)}" : ''),
+                $changes
+            );
+
             return $biz->load('user');
         });
     }
 
     public function createOrder(User $user, Business $business, array $data): array
     {
-        if ((int) $business->user_id !== (int) $user->id) {
-            throw new AccessDeniedHttpException('Anda tidak memiliki akses ke usaha ini.');
+        if (! $this->canEditBusiness($user, $business)) {
+            throw new AccessDeniedHttpException('Anda tidak memiliki izin untuk membuat transaksi POS pada usaha ini.');
         }
 
         $idemKey = ! empty($data['idempotency_key']) ? trim((string) $data['idempotency_key']) : null;
@@ -397,13 +582,35 @@ class BusinessPosService
                 $this->settlePaidOrder($lockedBiz, $order, 'Kasir POS');
             }
 
+            $methodLabel = match ($method) {
+                'qris' => 'QRIS',
+                'transfer' => 'Transfer',
+                default => 'Tunai',
+            };
+            $itemsPreview = collect($lines)->map(fn ($l) => "{$l['quantity']}x {$l['product']->name}")->implode(', ');
+            $this->recordAuditLog(
+                $lockedBiz,
+                $user,
+                $isQris ? 'pos_order_created' : 'pos_order_paid',
+                'order',
+                $order->id,
+                $isQris
+                    ? "Membuat tagihan QRIS {$order->order_code} sebesar {$this->formatIDRPlain($totalAmount)} ({$itemsPreview})"
+                    : "Menyelesaikan transaksi {$order->order_code} ({$methodLabel}) sebesar {$this->formatIDRPlain($totalAmount)}",
+                [
+                    ['field' => 'order_code', 'label' => 'Kode Order', 'from' => null, 'to' => $order->order_code],
+                    ['field' => 'total_amount', 'label' => 'Total Tagihan', 'from' => null, 'to' => $this->formatIDRPlain($totalAmount)],
+                    ['field' => 'payment_method', 'label' => 'Metode', 'from' => null, 'to' => $methodLabel],
+                ]
+            );
+
             return ['order' => $order->fresh(['business', 'user', 'items']), 'deduplicated' => false];
         });
     }
 
-    public function confirmPayment(PosOrder $order, string $confirmedBy = 'Konfirmasi Kasir QRIS'): array
+    public function confirmPayment(PosOrder $order, string $confirmedBy = 'Konfirmasi Kasir QRIS', ?User $actor = null): array
     {
-        return DB::transaction(function () use ($order, $confirmedBy) {
+        return DB::transaction(function () use ($order, $confirmedBy, $actor) {
             $lockedOrder = PosOrder::query()->whereKey($order->id)->with('items')->lockForUpdate()->firstOrFail();
             if ($lockedOrder->payment_status === 'paid') {
                 return ['order' => $lockedOrder->load(['business', 'user', 'items']), 'already_paid' => true];
@@ -428,14 +635,27 @@ class BusinessPosService
 
             $this->settlePaidOrder($lockedBiz, $lockedOrder, $confirmedBy);
 
+            $this->recordAuditLog(
+                $lockedBiz,
+                $actor,
+                'pos_order_paid',
+                'order',
+                $lockedOrder->id,
+                "Mengonfirmasi pembayaran QRIS {$lockedOrder->order_code} sebesar {$this->formatIDRPlain($lockedOrder->total_amount)} ({$confirmedBy})",
+                [
+                    ['field' => 'payment_status', 'label' => 'Status Bayar', 'from' => 'Menunggu QRIS', 'to' => 'Lunas'],
+                    ['field' => 'total_amount', 'label' => 'Nominal', 'from' => null, 'to' => $this->formatIDRPlain($lockedOrder->total_amount)],
+                ]
+            );
+
             return ['order' => $lockedOrder->fresh(['business', 'user', 'items']), 'already_paid' => false];
         });
     }
 
     public function recordLedgerEntry(User $user, Business $business, array $data): array
     {
-        if ((int) $business->user_id !== (int) $user->id) {
-            throw new AccessDeniedHttpException('Anda tidak memiliki akses ke usaha ini.');
+        if (! $this->canEditBusiness($user, $business)) {
+            throw new AccessDeniedHttpException('Anda tidak memiliki izin untuk mengubah buku kas usaha ini.');
         }
 
         return DB::transaction(function () use ($user, $business, $data) {
@@ -478,6 +698,7 @@ class BusinessPosService
                 $linkedTxId = $txRes['transaction']->id;
             }
 
+            $prevBalance = (float) $lockedBiz->cash_balance;
             $lockedBiz->cash_balance = $type === 'capital_in'
                 ? bcadd((string) $lockedBiz->cash_balance, (string) $amount, 2)
                 : bcsub((string) $lockedBiz->cash_balance, (string) $amount, 2);
@@ -494,6 +715,25 @@ class BusinessPosService
                 'target_account_id' => $data['account_id'] ?? null,
                 'linked_transaction_id' => $linkedTxId,
             ]);
+
+            $typeLabel = match ($type) {
+                'capital_in' => 'Tambah Modal',
+                'profit_withdrawal' => 'Tarik Laba',
+                default => 'Biaya Usaha',
+            };
+            $this->recordAuditLog(
+                $lockedBiz,
+                $user,
+                'ledger_entry_created',
+                'ledger',
+                $entry->id,
+                "Mencatat {$typeLabel} ({$entry->category}) sebesar {$this->formatIDRPlain($amount)}".($entry->notes ? " — {$entry->notes}" : ''),
+                [
+                    ['field' => 'type', 'label' => 'Jenis Mutasi', 'from' => null, 'to' => $typeLabel],
+                    ['field' => 'amount', 'label' => 'Nominal', 'from' => null, 'to' => $this->formatIDRPlain($amount)],
+                    ['field' => 'cash_balance', 'label' => 'Saldo Kas Usaha', 'from' => $this->formatIDRPlain($prevBalance), 'to' => $this->formatIDRPlain($lockedBiz->cash_balance)],
+                ]
+            );
 
             return ['entry' => $entry->load(['user', 'targetAccount']), 'business' => $lockedBiz->fresh('user')];
         });

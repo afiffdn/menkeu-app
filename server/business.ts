@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import type {
   Business,
+  BusinessAuditChangeItem,
+  BusinessAuditLog,
+  BusinessAuditLogAction,
   BusinessLedgerEntry,
   BusinessLedgerType,
   BusinessProduct,
@@ -10,8 +13,9 @@ import type {
 } from '../src/types/finance';
 import { computeCartTotals } from '../src/utils/pos';
 import { buildDynamicQrisPayload, isInternalBusinessMediaUrl, isSafeHttpUrl } from '../src/utils/qris';
-import { createTransaction, DomainError, nextId } from './ledger';
+import { createTransaction, DomainError, getUserFamilyIds, getUserFamilyMembership, nextId } from './ledger';
 import type {
+  BusinessAuditLogRecord,
   BusinessLedgerEntryRecord,
   BusinessProductRecord,
   BusinessRecord,
@@ -21,6 +25,142 @@ import type {
 
 function getUserName(state: DatabaseState, userId: number): string {
   return state.users.find((u) => u.id === userId)?.name ?? 'Pengguna';
+}
+
+function formatIDRPlain(value: number): string {
+  return `Rp${new Intl.NumberFormat('id-ID').format(Math.round(Number(value) || 0))}`;
+}
+
+export function resolveBusinessFamilyId(state: DatabaseState, biz: BusinessRecord): number | null {
+  if (biz.family_id != null) return biz.family_id;
+  return getUserFamilyIds(state, biz.user_id)[0] ?? null;
+}
+
+export function canViewBusiness(state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
+  if (biz.user_id === currentUserId) return true;
+  const famId = resolveBusinessFamilyId(state, biz);
+  if (famId == null) return false;
+  return getUserFamilyMembership(state, currentUserId, famId) !== null;
+}
+
+export function canEditBusiness(state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
+  const famId = resolveBusinessFamilyId(state, biz);
+  const membership = famId != null ? getUserFamilyMembership(state, currentUserId, famId) : null;
+  if (biz.user_id === currentUserId) {
+    return membership ? membership.role !== 'viewer' : true;
+  }
+  if (!membership) return false;
+  return membership.role !== 'viewer';
+}
+
+export function assertBusinessAccess(
+  state: DatabaseState,
+  currentUserId: number,
+  businessId: number,
+  mode: 'view' | 'write' = 'view'
+): BusinessRecord {
+  const biz = state.businesses.find((b) => b.id === businessId);
+  if (!biz) {
+    throw new DomainError('Usaha tidak ditemukan.', 404);
+  }
+  if (!canViewBusiness(state, currentUserId, biz)) {
+    throw new DomainError('Anda tidak memiliki akses ke usaha ini.', 403);
+  }
+  if (mode === 'write' && !canEditBusiness(state, currentUserId, biz)) {
+    throw new DomainError('Role Viewer hanya memiliki akses lihat dan tidak dapat mengubah data usaha ini.', 403);
+  }
+  return biz;
+}
+
+export function assertBusinessOwner(
+  state: DatabaseState,
+  currentUserId: number,
+  businessId: number
+): BusinessRecord {
+  return assertBusinessAccess(state, currentUserId, businessId, 'write');
+}
+
+export function hydrateBusinessAuditLog(state: DatabaseState, log: BusinessAuditLogRecord): BusinessAuditLog {
+  const biz = state.businesses.find((b) => b.id === log.business_id);
+  const famId = biz ? resolveBusinessFamilyId(state, biz) : null;
+  const membership = famId != null ? getUserFamilyMembership(state, log.user_id, famId) : null;
+
+  return {
+    id: log.id,
+    business_id: log.business_id,
+    user_id: log.user_id,
+    actor_name: getUserName(state, log.user_id),
+    actor_relationship: membership?.relationship ?? null,
+    action: log.action,
+    entity_type: log.entity_type,
+    entity_id: log.entity_id,
+    summary: log.summary,
+    changes: (log.changes ?? []).map((c) => ({ ...c })),
+    created_at: log.created_at,
+  };
+}
+
+export function recordBusinessAuditLog(
+  state: DatabaseState,
+  biz: BusinessRecord,
+  actorUserId: number,
+  input: {
+    action: BusinessAuditLogAction;
+    entity_type: 'business' | 'product' | 'order' | 'ledger';
+    entity_id?: number | null;
+    summary: string;
+    changes?: BusinessAuditChangeItem[];
+    notifyOtherMembers?: boolean;
+  }
+): BusinessAuditLogRecord {
+  const nowIso = new Date().toISOString();
+  const rec: BusinessAuditLogRecord = {
+    id: nextId(state, 'business_audit_logs'),
+    business_id: biz.id,
+    user_id: actorUserId,
+    action: input.action,
+    entity_type: input.entity_type,
+    entity_id: input.entity_id ?? null,
+    summary: input.summary,
+    changes: input.changes ?? [],
+    created_at: nowIso,
+  };
+  state.business_audit_logs.push(rec);
+
+  if (input.notifyOtherMembers !== false) {
+    const famId = resolveBusinessFamilyId(state, biz);
+    if (famId != null) {
+      const actorName = getUserName(state, actorUserId);
+      const famMembers = state.family_members.filter(
+        (m) => m.family_id === famId && m.user_id !== actorUserId
+      );
+      for (const m of famMembers) {
+        state.notifications.push({
+          id: nextId(state, 'notifications'),
+          user_id: m.user_id,
+          title: `Pembaruan Usaha: ${biz.name}`,
+          message: `${actorName}: ${input.summary}`,
+          type: 'info',
+          is_read: false,
+          created_at: nowIso,
+        });
+      }
+    }
+  }
+
+  return rec;
+}
+
+export function listBusinessAuditLogs(
+  state: DatabaseState,
+  currentUserId: number,
+  businessId: number
+): BusinessAuditLog[] {
+  assertBusinessAccess(state, currentUserId, businessId, 'view');
+  return state.business_audit_logs
+    .filter((l) => l.business_id === businessId)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)
+    .map((l) => hydrateBusinessAuditLog(state, l));
 }
 
 function parseBase64Image(rawContent: string, mimeType: string): { base64: string; mime: string } {
@@ -34,21 +174,6 @@ function parseBase64Image(rawContent: string, mimeType: string): { base64: strin
     throw new DomainError('Ukuran gambar tidak valid atau melebihi batas 1,5 MB.', 422);
   }
   return { base64: stripped, mime: mimeType };
-}
-
-export function assertBusinessOwner(
-  state: DatabaseState,
-  currentUserId: number,
-  businessId: number
-): BusinessRecord {
-  const biz = state.businesses.find((b) => b.id === businessId);
-  if (!biz) {
-    throw new DomainError('Usaha tidak ditemukan.', 404);
-  }
-  if (biz.user_id !== currentUserId) {
-    throw new DomainError('Anda tidak memiliki akses ke usaha ini.', 403);
-  }
-  return biz;
 }
 
 export function resolveProductImageUrl(product: BusinessProductRecord): string | null {
@@ -158,7 +283,8 @@ export function hydrateBusiness(
   state: DatabaseState,
   businessId: number,
   month?: number,
-  year?: number
+  year?: number,
+  viewerUserId?: number
 ): Business | null {
   const biz = state.businesses.find((b) => b.id === businessId);
   if (!biz) return null;
@@ -198,7 +324,9 @@ export function hydrateBusiness(
   return {
     id: biz.id,
     user_id: biz.user_id,
+    family_id: resolveBusinessFamilyId(state, biz),
     owner_name: getUserName(state, biz.user_id),
+    can_edit: viewerUserId != null ? canEditBusiness(state, viewerUserId, biz) : true,
     name: biz.name,
     category: biz.category,
     description: biz.description,
@@ -227,7 +355,7 @@ export function computeUserBusinessOverview(
   year: number
 ): BusinessSummaryOverview {
   const activeBusinesses = state.businesses.filter(
-    (b) => b.user_id === currentUserId && b.is_active
+    (b) => b.is_active && canViewBusiness(state, currentUserId, b)
   );
   let totalCash = 0;
   let totalInventory = 0;
@@ -236,7 +364,7 @@ export function computeUserBusinessOverview(
   let pendingQris = 0;
 
   for (const b of activeBusinesses) {
-    const h = hydrateBusiness(state, b.id, month, year);
+    const h = hydrateBusiness(state, b.id, month, year, currentUserId);
     if (!h) continue;
     totalCash += h.cash_balance;
     totalInventory += h.inventory_value;
@@ -290,10 +418,19 @@ export function createBusiness(
     linkedTxId = res.transaction.id;
   }
 
+  const familyId = getUserFamilyIds(state, currentUserId)[0] ?? null;
+  if (familyId != null) {
+    const membership = getUserFamilyMembership(state, currentUserId, familyId);
+    if (membership?.role === 'viewer') {
+      throw new DomainError('Role Viewer tidak dapat menambahkan unit usaha baru.', 403);
+    }
+  }
+
   const id = nextId(state, 'businesses');
   const biz: BusinessRecord = {
     id,
     user_id: currentUserId,
+    family_id: familyId,
     name,
     category: input.category?.trim() || 'Umum',
     description: input.description?.trim() || null,
@@ -329,7 +466,21 @@ export function createBusiness(
     });
   }
 
-  return hydrateBusiness(state, id)!;
+  recordBusinessAuditLog(state, biz, currentUserId, {
+    action: 'business_created',
+    entity_type: 'business',
+    entity_id: id,
+    summary: `Membuat unit usaha baru "${biz.name}"${initialCapital > 0 ? ` dengan modal awal ${formatIDRPlain(initialCapital)}` : ''}`,
+    changes: [
+      { field: 'name', label: 'Nama Usaha', from: null, to: biz.name },
+      { field: 'category', label: 'Kategori', from: null, to: biz.category },
+      ...(initialCapital > 0
+        ? [{ field: 'initial_capital', label: 'Modal Awal', from: null, to: formatIDRPlain(initialCapital) }]
+        : []),
+    ],
+  });
+
+  return hydrateBusiness(state, id, undefined, undefined, currentUserId)!;
 }
 
 export function updateBusiness(
@@ -350,14 +501,36 @@ export function updateBusiness(
     is_active?: boolean;
   }
 ): Business {
-  const biz = assertBusinessOwner(state, currentUserId, businessId);
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
+  const changes: BusinessAuditChangeItem[] = [];
+
   if (input.name !== undefined) {
     const trimmed = input.name.trim();
     if (trimmed.length < 2) throw new DomainError('Nama usaha minimal 2 karakter.', 422);
-    biz.name = trimmed;
+    if (trimmed !== biz.name) {
+      changes.push({ field: 'name', label: 'Nama Usaha', from: biz.name, to: trimmed });
+      biz.name = trimmed;
+    }
   }
-  if (input.category !== undefined) biz.category = input.category.trim() || 'Umum';
-  if (input.description !== undefined) biz.description = input.description?.trim() || null;
+  if (input.category !== undefined) {
+    const nextCat = input.category.trim() || 'Umum';
+    if (nextCat !== biz.category) {
+      changes.push({ field: 'category', label: 'Kategori', from: biz.category, to: nextCat });
+      biz.category = nextCat;
+    }
+  }
+  if (input.description !== undefined) {
+    const nextDesc = input.description?.trim() || null;
+    if (nextDesc !== (biz.description ?? null)) {
+      changes.push({
+        field: 'description',
+        label: 'Deskripsi',
+        from: biz.description ?? 'Kosong',
+        to: nextDesc ?? 'Kosong',
+      });
+      biz.description = nextDesc;
+    }
+  }
 
   if (input.initial_capital !== undefined) {
     const rawCap = Number(input.initial_capital);
@@ -379,6 +552,12 @@ export function updateBusiness(
           { initial_capital: ['Saldo kas usaha tidak mencukupi untuk penurunan modal sebesar ini.'] }
         );
       }
+      changes.push({
+        field: 'initial_capital',
+        label: 'Modal Awal',
+        from: formatIDRPlain(prevCapital),
+        to: formatIDRPlain(nextCapital),
+      });
       biz.initial_capital = nextCapital;
       biz.cash_balance = nextCash;
 
@@ -417,11 +596,44 @@ export function updateBusiness(
     }
   }
 
-  if (input.qris_merchant_name !== undefined) biz.qris_merchant_name = input.qris_merchant_name?.trim() || null;
-  if (input.qris_static_payload !== undefined) biz.qris_static_payload = input.qris_static_payload?.trim() || null;
-  if (input.is_active !== undefined) biz.is_active = Boolean(input.is_active);
+  if (input.qris_merchant_name !== undefined) {
+    const nextMerchant = input.qris_merchant_name?.trim() || null;
+    if (nextMerchant !== (biz.qris_merchant_name ?? null)) {
+      changes.push({
+        field: 'qris_merchant_name',
+        label: 'Nama Merchant QRIS',
+        from: biz.qris_merchant_name ?? 'Kosong',
+        to: nextMerchant ?? 'Kosong',
+      });
+      biz.qris_merchant_name = nextMerchant;
+    }
+  }
+  if (input.qris_static_payload !== undefined) {
+    const nextPayload = input.qris_static_payload?.trim() || null;
+    if (nextPayload !== (biz.qris_static_payload ?? null)) {
+      changes.push({
+        field: 'qris_static_payload',
+        label: 'Payload QRIS Statis',
+        from: biz.qris_static_payload ? 'Terisi' : 'Kosong',
+        to: nextPayload ? 'Diperbarui' : 'Dihapus',
+      });
+      biz.qris_static_payload = nextPayload;
+    }
+  }
+  if (input.is_active !== undefined && Boolean(input.is_active) !== Boolean(biz.is_active)) {
+    changes.push({
+      field: 'is_active',
+      label: 'Status Usaha',
+      from: biz.is_active ? 'Aktif' : 'Nonaktif',
+      to: input.is_active ? 'Aktif' : 'Nonaktif',
+    });
+    biz.is_active = Boolean(input.is_active);
+  }
 
   if (input.clear_qris_image) {
+    if (biz.qris_image_data || biz.qris_image_url) {
+      changes.push({ field: 'qris_image', label: 'Gambar QRIS', from: 'Ada gambar', to: 'Dihapus' });
+    }
     biz.qris_image_url = null;
     biz.qris_image_data = null;
     biz.qris_image_mime = null;
@@ -432,6 +644,7 @@ export function updateBusiness(
     biz.qris_image_mime = parsed.mime;
     biz.qris_image_token = crypto.randomBytes(16).toString('hex');
     biz.qris_image_url = null;
+    changes.push({ field: 'qris_image', label: 'Gambar QRIS', from: null, to: 'Upload gambar QRIS baru' });
   } else if (input.qris_image_url !== undefined) {
     const url = input.qris_image_url?.trim() || null;
     if (url && isInternalBusinessMediaUrl(url) && biz.qris_image_data) {
@@ -439,6 +652,14 @@ export function updateBusiness(
     } else {
       if (url && !isSafeHttpUrl(url)) {
         throw new DomainError('URL gambar QRIS harus memakai http:// atau https://.', 422);
+      }
+      if (url !== (biz.qris_image_url ?? null)) {
+        changes.push({
+          field: 'qris_image',
+          label: 'Gambar QRIS',
+          from: biz.qris_image_url || (biz.qris_image_data ? 'Foto terunggah' : 'Kosong'),
+          to: url || 'Kosong',
+        });
       }
       biz.qris_image_url = url;
       biz.qris_image_data = null;
@@ -448,7 +669,38 @@ export function updateBusiness(
   }
 
   biz.updated_at = new Date().toISOString();
-  return hydrateBusiness(state, biz.id)!;
+
+  if (changes.length > 0) {
+    const summaryLabels = changes.map((c) => c.label).join(', ');
+    recordBusinessAuditLog(state, biz, currentUserId, {
+      action: 'business_updated',
+      entity_type: 'business',
+      entity_id: biz.id,
+      summary: `Memperbarui profil/pengaturan usaha (${summaryLabels})`,
+      changes,
+    });
+  }
+
+  return hydrateBusiness(state, biz.id, undefined, undefined, currentUserId)!;
+}
+
+export function deactivateBusiness(
+  state: DatabaseState,
+  currentUserId: number,
+  businessId: number
+): void {
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
+  if (biz.is_active) {
+    biz.is_active = false;
+    biz.updated_at = new Date().toISOString();
+    recordBusinessAuditLog(state, biz, currentUserId, {
+      action: 'business_deactivated',
+      entity_type: 'business',
+      entity_id: biz.id,
+      summary: `Menonaktifkan unit usaha "${biz.name}"`,
+      changes: [{ field: 'is_active', label: 'Status Usaha', from: 'Aktif', to: 'Nonaktif' }],
+    });
+  }
 }
 
 export function createBusinessProduct(
@@ -469,7 +721,7 @@ export function createBusinessProduct(
     image_mime?: string | null;
   }
 ): BusinessProduct {
-  assertBusinessOwner(state, currentUserId, businessId);
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
   const name = input.name.trim();
   if (name.length < 2) {
     throw new DomainError('Nama produk minimal 2 karakter.', 422);
@@ -522,6 +774,19 @@ export function createBusinessProduct(
   };
 
   state.business_products.push(product);
+
+  recordBusinessAuditLog(state, biz, currentUserId, {
+    action: 'product_created',
+    entity_type: 'product',
+    entity_id: product.id,
+    summary: `Menambahkan produk "${product.name}" (Harga ${formatIDRPlain(product.selling_price)}, Stok ${product.track_stock ? product.stock : 'Tak Terbatas'})`,
+    changes: [
+      { field: 'name', label: 'Produk', from: null, to: product.name },
+      { field: 'selling_price', label: 'Harga Jual', from: null, to: formatIDRPlain(product.selling_price) },
+      { field: 'stock', label: 'Stok Awal', from: null, to: product.track_stock ? String(product.stock) : 'Tanpa batas' },
+    ],
+  });
+
   return hydrateBusinessProduct(product);
 }
 
@@ -546,33 +811,110 @@ export function updateBusinessProduct(
     is_active?: boolean;
   }
 ): BusinessProduct {
-  assertBusinessOwner(state, currentUserId, businessId);
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
   const product = state.business_products.find(
     (p) => p.id === productId && p.business_id === businessId
   );
   if (!product) throw new DomainError('Produk tidak ditemukan.', 404);
 
+  const changes: BusinessAuditChangeItem[] = [];
+  const prevName = product.name;
+
   if (input.name !== undefined) {
     const trimmed = input.name.trim();
     if (trimmed.length < 2) throw new DomainError('Nama produk minimal 2 karakter.', 422);
-    product.name = trimmed;
+    if (trimmed !== product.name) {
+      changes.push({ field: 'name', label: 'Nama Produk', from: product.name, to: trimmed });
+      product.name = trimmed;
+    }
   }
-  if (input.sku !== undefined) product.sku = input.sku?.trim() || null;
-  if (input.category !== undefined) product.category = input.category.trim() || 'Umum';
+  if (input.sku !== undefined) {
+    const nextSku = input.sku?.trim() || null;
+    if (nextSku !== (product.sku ?? null)) {
+      changes.push({ field: 'sku', label: 'Kode SKU', from: product.sku ?? '-', to: nextSku ?? '-' });
+      product.sku = nextSku;
+    }
+  }
+  if (input.category !== undefined) {
+    const nextCat = input.category.trim() || 'Umum';
+    if (nextCat !== product.category) {
+      changes.push({ field: 'category', label: 'Kategori', from: product.category, to: nextCat });
+      product.category = nextCat;
+    }
+  }
   if (input.selling_price !== undefined) {
     const p = Number(input.selling_price);
     if (!Number.isFinite(p) || p <= 0) throw new DomainError('Harga jual harus > 0.', 422);
-    product.selling_price = Math.round(p * 100) / 100;
+    const nextPrice = Math.round(p * 100) / 100;
+    if (nextPrice !== Number(product.selling_price)) {
+      changes.push({
+        field: 'selling_price',
+        label: 'Harga Jual',
+        from: formatIDRPlain(product.selling_price),
+        to: formatIDRPlain(nextPrice),
+      });
+      product.selling_price = nextPrice;
+    }
   }
-  if (input.cost_price !== undefined) product.cost_price = Math.max(0, Number(input.cost_price) || 0);
-  if (input.stock !== undefined) product.stock = Math.max(0, Math.floor(Number(input.stock) || 0));
+  if (input.cost_price !== undefined) {
+    const nextCost = Math.round(Math.max(0, Number(input.cost_price) || 0) * 100) / 100;
+    if (nextCost !== Number(product.cost_price)) {
+      changes.push({
+        field: 'cost_price',
+        label: 'Harga Modal (HPP)',
+        from: formatIDRPlain(product.cost_price),
+        to: formatIDRPlain(nextCost),
+      });
+      product.cost_price = nextCost;
+    }
+  }
+  if (input.stock !== undefined) {
+    const nextStock = Math.max(0, Math.floor(Number(input.stock) || 0));
+    if (nextStock !== Number(product.stock)) {
+      changes.push({
+        field: 'stock',
+        label: 'Stok',
+        from: String(product.stock),
+        to: String(nextStock),
+      });
+      product.stock = nextStock;
+    }
+  }
   if (input.low_stock_threshold !== undefined) {
-    product.low_stock_threshold = Math.max(0, Math.floor(Number(input.low_stock_threshold) || 0));
+    const nextThresh = Math.max(0, Math.floor(Number(input.low_stock_threshold) || 0));
+    if (nextThresh !== Number(product.low_stock_threshold)) {
+      changes.push({
+        field: 'low_stock_threshold',
+        label: 'Batas Stok Minimum',
+        from: String(product.low_stock_threshold),
+        to: String(nextThresh),
+      });
+      product.low_stock_threshold = nextThresh;
+    }
   }
-  if (input.track_stock !== undefined) product.track_stock = Boolean(input.track_stock);
-  if (input.is_active !== undefined) product.is_active = Boolean(input.is_active);
+  if (input.track_stock !== undefined && Boolean(input.track_stock) !== Boolean(product.track_stock)) {
+    changes.push({
+      field: 'track_stock',
+      label: 'Lacak Stok',
+      from: product.track_stock ? 'Ya' : 'Tidak',
+      to: input.track_stock ? 'Ya' : 'Tidak',
+    });
+    product.track_stock = Boolean(input.track_stock);
+  }
+  if (input.is_active !== undefined && Boolean(input.is_active) !== Boolean(product.is_active)) {
+    changes.push({
+      field: 'is_active',
+      label: 'Status Produk',
+      from: product.is_active ? 'Aktif' : 'Nonaktif',
+      to: input.is_active ? 'Aktif' : 'Nonaktif',
+    });
+    product.is_active = Boolean(input.is_active);
+  }
 
   if (input.clear_image) {
+    if (product.image_data || product.image_url) {
+      changes.push({ field: 'image', label: 'Foto Produk', from: 'Ada foto', to: 'Dihapus' });
+    }
     product.image_url = null;
     product.image_data = null;
     product.image_mime = null;
@@ -583,6 +925,7 @@ export function updateBusinessProduct(
     product.image_mime = parsed.mime;
     product.image_token = crypto.randomBytes(16).toString('hex');
     product.image_url = null;
+    changes.push({ field: 'image', label: 'Foto Produk', from: null, to: 'Foto baru diunggah' });
   } else if (input.image_url !== undefined) {
     const url = input.image_url?.trim() || null;
     if (url && isInternalBusinessMediaUrl(url) && product.image_data) {
@@ -590,6 +933,14 @@ export function updateBusinessProduct(
     } else {
       if (url && !isSafeHttpUrl(url)) {
         throw new DomainError('URL gambar produk harus http:// atau https://.', 422);
+      }
+      if (url !== (product.image_url ?? null)) {
+        changes.push({
+          field: 'image',
+          label: 'Foto Produk',
+          from: product.image_url || (product.image_data ? 'Foto terunggah' : 'Kosong'),
+          to: url || 'Kosong',
+        });
       }
       product.image_url = url;
       product.image_data = null;
@@ -599,6 +950,20 @@ export function updateBusinessProduct(
   }
 
   product.updated_at = new Date().toISOString();
+
+  if (changes.length > 0) {
+    const onlyStock = changes.length === 1 && changes[0].field === 'stock';
+    recordBusinessAuditLog(state, biz, currentUserId, {
+      action: onlyStock ? 'stock_adjusted' : 'product_updated',
+      entity_type: 'product',
+      entity_id: product.id,
+      summary: onlyStock
+        ? `Menyesuaikan stok "${product.name}" dari ${changes[0].from} menjadi ${changes[0].to}`
+        : `Memperbarui produk "${prevName}" (${changes.map((c) => c.label).join(', ')})`,
+      changes,
+    });
+  }
+
   return hydrateBusinessProduct(product);
 }
 
@@ -608,12 +973,24 @@ export function deleteBusinessProduct(
   businessId: number,
   productId: number
 ): void {
-  assertBusinessOwner(state, currentUserId, businessId);
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
   const idx = state.business_products.findIndex(
     (p) => p.id === productId && p.business_id === businessId
   );
   if (idx === -1) throw new DomainError('Produk tidak ditemukan.', 404);
+  const removed = state.business_products[idx];
   state.business_products.splice(idx, 1);
+
+  recordBusinessAuditLog(state, biz, currentUserId, {
+    action: 'product_deleted',
+    entity_type: 'product',
+    entity_id: removed.id,
+    summary: `Menghapus produk "${removed.name}" (Harga ${formatIDRPlain(removed.selling_price)}, Sisa stok ${removed.stock})`,
+    changes: [
+      { field: 'name', label: 'Produk Dihapus', from: removed.name, to: null },
+      { field: 'selling_price', label: 'Harga Jual', from: formatIDRPlain(removed.selling_price), to: null },
+    ],
+  });
 }
 
 export function createPosOrder(
@@ -631,7 +1008,7 @@ export function createPosOrder(
     idempotency_key?: string | null;
   }
 ): { order: PosOrder; deduplicated: boolean } {
-  const biz = assertBusinessOwner(state, currentUserId, businessId);
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
 
   const idemKey = input.idempotency_key?.trim() || null;
   if (idemKey) {
@@ -769,6 +1146,23 @@ export function createPosOrder(
     finalizeOrderSettlement(state, biz, order, 'Kasir POS');
   }
 
+  const methodLabel =
+    input.payment_method === 'qris' ? 'QRIS' : input.payment_method === 'transfer' ? 'Transfer' : 'Tunai';
+  const itemsPreview = resolvedLines.map((l) => `${l.quantity}x ${l.product.name}`).join(', ');
+  recordBusinessAuditLog(state, biz, currentUserId, {
+    action: isQris ? 'pos_order_created' : 'pos_order_paid',
+    entity_type: 'order',
+    entity_id: order.id,
+    summary: isQris
+      ? `Membuat tagihan QRIS ${order.order_code} sebesar ${formatIDRPlain(order.total_amount)} (${itemsPreview})`
+      : `Menyelesaikan transaksi ${order.order_code} (${methodLabel}) sebesar ${formatIDRPlain(order.total_amount)}`,
+    changes: [
+      { field: 'order_code', label: 'Kode Order', from: null, to: order.order_code },
+      { field: 'total_amount', label: 'Total Tagihan', from: null, to: formatIDRPlain(order.total_amount) },
+      { field: 'payment_method', label: 'Metode', from: null, to: methodLabel },
+    ],
+  });
+
   return { order: hydratePosOrder(state, orderId)!, deduplicated: false };
 }
 
@@ -823,9 +1217,14 @@ export function confirmPosOrderPayment(
   currentUserId: number,
   businessId: number,
   orderId: number,
-  confirmedBy = 'Konfirmasi Kasir'
+  confirmedBy = 'Konfirmasi Kasir',
+  bypassAccessCheck = false
 ): { order: PosOrder; already_paid: boolean } {
-  const biz = assertBusinessOwner(state, currentUserId, businessId);
+  const biz = bypassAccessCheck
+    ? state.businesses.find((b) => b.id === businessId)
+    : assertBusinessAccess(state, currentUserId, businessId, 'write');
+  if (!biz) throw new DomainError('Usaha tidak ditemukan.', 404);
+
   const order = state.pos_orders.find((o) => o.id === orderId && o.business_id === businessId);
   if (!order) throw new DomainError('Order POS tidak ditemukan.', 404);
 
@@ -849,6 +1248,18 @@ export function confirmPosOrderPayment(
   }
 
   finalizeOrderSettlement(state, biz, order, confirmedBy);
+
+  recordBusinessAuditLog(state, biz, currentUserId, {
+    action: 'pos_order_paid',
+    entity_type: 'order',
+    entity_id: order.id,
+    summary: `Mengonfirmasi pembayaran QRIS ${order.order_code} sebesar ${formatIDRPlain(order.total_amount)} (${confirmedBy})`,
+    changes: [
+      { field: 'payment_status', label: 'Status Bayar', from: 'Menunggu QRIS', to: 'Lunas' },
+      { field: 'total_amount', label: 'Nominal', from: null, to: formatIDRPlain(order.total_amount) },
+    ],
+  });
+
   return { order: hydratePosOrder(state, order.id)!, already_paid: false };
 }
 
@@ -871,7 +1282,7 @@ export function confirmPosOrderByReference(
   ) {
     throw new DomainError('Nominal pembayaran webhook tidak sesuai dengan total tagihan order.', 422);
   }
-  return confirmPosOrderPayment(state, order.user_id, order.business_id, order.id, confirmedBy);
+  return confirmPosOrderPayment(state, order.user_id, order.business_id, order.id, confirmedBy, true);
 }
 
 export function cancelPosOrder(
@@ -880,14 +1291,28 @@ export function cancelPosOrder(
   businessId: number,
   orderId: number
 ): PosOrder {
-  assertBusinessOwner(state, currentUserId, businessId);
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
   const order = state.pos_orders.find((o) => o.id === orderId && o.business_id === businessId);
   if (!order) throw new DomainError('Order POS tidak ditemukan.', 404);
   if (order.payment_status === 'paid') {
     throw new DomainError('Order yang sudah lunas tidak dapat dibatalkan.', 422);
   }
+  const prevStatus = order.payment_status;
   order.payment_status = 'cancelled';
   order.updated_at = new Date().toISOString();
+
+  if (prevStatus !== 'cancelled') {
+    recordBusinessAuditLog(state, biz, currentUserId, {
+      action: 'pos_order_cancelled',
+      entity_type: 'order',
+      entity_id: order.id,
+      summary: `Membatalkan order POS ${order.order_code} senilai ${formatIDRPlain(order.total_amount)}`,
+      changes: [
+        { field: 'payment_status', label: 'Status Order', from: prevStatus, to: 'Dibatalkan' },
+      ],
+    });
+  }
+
   return hydratePosOrder(state, order.id)!;
 }
 
@@ -904,7 +1329,7 @@ export function createBusinessLedgerEntry(
     account_id?: number | null;
   }
 ): { entry: BusinessLedgerEntry; business: Business } {
-  const biz = assertBusinessOwner(state, currentUserId, businessId);
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
   const amount = Math.round(Number(input.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new DomainError('Nominal harus lebih besar dari Rp0.', 422);
@@ -942,6 +1367,7 @@ export function createBusinessLedgerEntry(
     linkedTxId = res.transaction.id;
   }
 
+  const prevBalance = Number(biz.cash_balance);
   if (input.type === 'capital_in') {
     biz.cash_balance = Math.round((biz.cash_balance + amount) * 100) / 100;
   } else {
@@ -950,6 +1376,10 @@ export function createBusinessLedgerEntry(
   const nowIso = new Date().toISOString();
   biz.updated_at = nowIso;
 
+  const resolvedCategory =
+    input.category.trim() ||
+    (input.type === 'expense' ? 'Operasional' : input.type === 'capital_in' ? 'Tambah Modal' : 'Tarik Laba');
+
   const rec: BusinessLedgerEntryRecord = {
     id: nextId(state, 'business_ledger_entries'),
     business_id: biz.id,
@@ -957,7 +1387,7 @@ export function createBusinessLedgerEntry(
     type: input.type,
     amount,
     entry_date: input.entry_date,
-    category: input.category.trim() || (input.type === 'expense' ? 'Operasional' : input.type === 'capital_in' ? 'Tambah Modal' : 'Tarik Laba'),
+    category: resolvedCategory,
     notes: input.notes?.trim() || null,
     pos_order_id: null,
     target_account_id: input.account_id ?? null,
@@ -966,8 +1396,26 @@ export function createBusinessLedgerEntry(
   };
   state.business_ledger_entries.push(rec);
 
+  const typeLabel =
+    input.type === 'capital_in'
+      ? 'Tambah Modal'
+      : input.type === 'profit_withdrawal'
+      ? 'Tarik Laba'
+      : 'Biaya Usaha';
+  recordBusinessAuditLog(state, biz, currentUserId, {
+    action: 'ledger_entry_created',
+    entity_type: 'ledger',
+    entity_id: rec.id,
+    summary: `Mencatat ${typeLabel} (${resolvedCategory}) sebesar ${formatIDRPlain(amount)}${rec.notes ? ` — ${rec.notes}` : ''}`,
+    changes: [
+      { field: 'type', label: 'Jenis Mutasi', from: null, to: typeLabel },
+      { field: 'amount', label: 'Nominal', from: null, to: formatIDRPlain(amount) },
+      { field: 'cash_balance', label: 'Saldo Kas Usaha', from: formatIDRPlain(prevBalance), to: formatIDRPlain(biz.cash_balance) },
+    ],
+  });
+
   return {
     entry: hydrateBusinessLedgerEntry(state, rec),
-    business: hydrateBusiness(state, biz.id)!,
+    business: hydrateBusiness(state, biz.id, undefined, undefined, currentUserId)!,
   };
 }

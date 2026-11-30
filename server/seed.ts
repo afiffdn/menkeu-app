@@ -44,6 +44,7 @@ export function createDemoSeedState(): DatabaseState {
       pos_orders: 3,
       pos_order_items: 5,
       business_ledger_entries: 5,
+      business_audit_logs: 2,
     },
     users: [
       {
@@ -522,6 +523,7 @@ export function createDemoSeedState(): DatabaseState {
       {
         id: 1,
         user_id: 1,
+        family_id: 1,
         name: 'Kopi & Roti Pratama',
         category: 'Kuliner / F&B',
         description: 'Kedai kopi susu dan pastry harian — pembukuan terpisah dari kas keluarga.',
@@ -682,6 +684,22 @@ export function createDemoSeedState(): DatabaseState {
       { id: 2, business_id: 1, user_id: 1, type: 'sale', amount: 850000, entry_date: '2026-11-16', category: 'Penjualan POS', notes: 'Order POS-202611-002 (Tunai)', pos_order_id: 2, target_account_id: null, linked_transaction_id: null, created_at: '2026-11-16T14:20:00.000Z' },
       { id: 3, business_id: 1, user_id: 1, type: 'sale', amount: 76000, entry_date: '2026-11-17', category: 'Penjualan POS', notes: 'Order POS-202611-001 (QRIS)', pos_order_id: 1, target_account_id: null, linked_transaction_id: null, created_at: '2026-11-17T09:50:00.000Z' },
       { id: 4, business_id: 1, user_id: 1, type: 'expense', amount: 450000, entry_date: '2026-11-15', category: 'Bahan Baku', notes: 'Beli biji kopi Arabika & susu UHT', pos_order_id: null, target_account_id: null, linked_transaction_id: null, created_at: '2026-11-15T11:00:00.000Z' },
+    ],
+    business_audit_logs: [
+      {
+        id: 1,
+        business_id: 1,
+        user_id: 1,
+        action: 'business_created',
+        entity_type: 'business',
+        entity_id: 1,
+        summary: 'Membuat unit usaha baru "Kopi & Roti Pratama" dengan modal awal Rp5.000.000',
+        changes: [
+          { field: 'name', label: 'Nama Usaha', from: null, to: 'Kopi & Roti Pratama' },
+          { field: 'initial_capital', label: 'Modal Awal', from: null, to: 'Rp5.000.000' },
+        ],
+        created_at: '2026-10-01T08:00:00.000Z',
+      },
     ],
   };
 

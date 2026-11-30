@@ -4,6 +4,8 @@ import type {
   BillFrequency,
   BillStatus,
   BudgetPeriod,
+  BusinessAuditChangeItem,
+  BusinessAuditLogAction,
   BusinessLedgerType,
   FamilyRole,
   InvestmentType,
@@ -253,6 +255,7 @@ export interface PasswordResetRecord {
 export interface BusinessRecord {
   id: number;
   user_id: number;
+  family_id: number | null;
   name: string;
   category: string;
   description: string | null;
@@ -343,6 +346,18 @@ export interface BusinessLedgerEntryRecord {
   created_at: string;
 }
 
+export interface BusinessAuditLogRecord {
+  id: number;
+  business_id: number;
+  user_id: number;
+  action: BusinessAuditLogAction;
+  entity_type: 'business' | 'product' | 'order' | 'ledger';
+  entity_id: number | null;
+  summary: string;
+  changes: BusinessAuditChangeItem[];
+  created_at: string;
+}
+
 export interface DatabaseState {
   nextIds: Record<string, number>;
   users: UserRecord[];
@@ -369,5 +384,6 @@ export interface DatabaseState {
   pos_orders: PosOrderRecord[];
   pos_order_items: PosOrderItemRecord[];
   business_ledger_entries: BusinessLedgerEntryRecord[];
+  business_audit_logs: BusinessAuditLogRecord[];
 }
 

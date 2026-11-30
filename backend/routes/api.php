@@ -132,5 +132,6 @@ Route::prefix('v1')->group(function () {
 
         Route::get('/businesses/{business}/ledger', [BusinessController::class, 'ledger']);
         Route::post('/businesses/{business}/ledger', [BusinessController::class, 'storeLedgerEntry']);
+        Route::get('/businesses/{business}/audit-logs', [BusinessController::class, 'auditLogs']);
     });
 });

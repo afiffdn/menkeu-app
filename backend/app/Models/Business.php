@@ -13,6 +13,7 @@ class Business extends Model
 
     protected $fillable = [
         'user_id',
+        'family_id',
         'name',
         'category',
         'description',
@@ -46,6 +47,11 @@ class Business extends Model
         return $this->belongsTo(User::class);
     }
 
+    public function family(): BelongsTo
+    {
+        return $this->belongsTo(Family::class);
+    }
+
     public function products(): HasMany
     {
         return $this->hasMany(BusinessProduct::class);
@@ -59,5 +65,10 @@ class Business extends Model
     public function ledgerEntries(): HasMany
     {
         return $this->hasMany(BusinessLedgerEntry::class);
+    }
+
+    public function auditLogs(): HasMany
+    {
+        return $this->hasMany(BusinessAuditLog::class);
     }
 }

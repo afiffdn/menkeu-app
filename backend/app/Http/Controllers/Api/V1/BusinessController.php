@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\Business;
+use App\Models\BusinessAuditLog;
 use App\Models\BusinessLedgerEntry;
 use App\Models\BusinessProduct;
 use App\Models\PosOrder;
@@ -27,12 +28,11 @@ class BusinessController extends ApiController
         $month = (int) $request->integer('month', (int) now()->month);
         $year = (int) $request->integer('year', (int) now()->year);
 
-        $businesses = Business::query()
+        $businesses = $this->pos->accessibleBusinessesQuery($request->user())
             ->with('user')
-            ->where('user_id', $request->user()->id)
             ->orderByDesc('id')
             ->get()
-            ->map(fn (Business $b) => $this->pos->serializeBusiness($b, $month, $year))
+            ->map(fn (Business $b) => $this->pos->serializeBusiness($b, $month, $year, $request->user()))
             ->values();
 
         return $this->success('Daftar usaha berhasil dimuat', $businesses);
@@ -54,14 +54,14 @@ class BusinessController extends ApiController
 
         return $this->success(
             'Usaha baru berhasil ditambahkan',
-            $this->pos->serializeBusiness($business, (int) now()->month, (int) now()->year),
+            $this->pos->serializeBusiness($business, (int) now()->month, (int) now()->year, $request->user()),
             201
         );
     }
 
     public function show(Request $request, Business $business): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id) {
+        if (! $this->pos->canViewBusiness($request->user(), $business)) {
             return $this->error('Anda tidak memiliki akses ke usaha ini.', 403);
         }
 
@@ -70,14 +70,14 @@ class BusinessController extends ApiController
 
         return $this->success(
             'Detail usaha berhasil dimuat',
-            $this->pos->serializeBusiness($business->load('user'), $month, $year)
+            $this->pos->serializeBusiness($business->load('user'), $month, $year, $request->user())
         );
     }
 
     public function update(Request $request, Business $business): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id) {
-            return $this->error('Anda tidak memiliki akses ke usaha ini.', 403);
+        if (! $this->pos->canEditBusiness($request->user(), $business)) {
+            return $this->error('Anda tidak memiliki izin untuk mengubah data usaha ini.', 403);
         }
 
         $validated = $request->validate([
@@ -94,7 +94,27 @@ class BusinessController extends ApiController
             'is_active' => ['sometimes', 'boolean'],
         ]);
 
+        $changes = [];
+        if (array_key_exists('name', $validated) && trim((string) $validated['name']) !== $business->name) {
+            $changes[] = ['field' => 'name', 'label' => 'Nama Usaha', 'from' => $business->name, 'to' => trim((string) $validated['name'])];
+        }
+        if (array_key_exists('category', $validated) && trim((string) $validated['category']) !== $business->category) {
+            $changes[] = ['field' => 'category', 'label' => 'Kategori', 'from' => $business->category, 'to' => trim((string) $validated['category'])];
+        }
+        if (array_key_exists('description', $validated) && ($validated['description'] ?: null) !== $business->description) {
+            $changes[] = ['field' => 'description', 'label' => 'Deskripsi', 'from' => $business->description ?? 'Kosong', 'to' => ($validated['description'] ?: 'Kosong')];
+        }
+        if (array_key_exists('qris_merchant_name', $validated) && ($validated['qris_merchant_name'] ?: null) !== $business->qris_merchant_name) {
+            $changes[] = ['field' => 'qris_merchant_name', 'label' => 'Nama Merchant QRIS', 'from' => $business->qris_merchant_name ?? 'Kosong', 'to' => ($validated['qris_merchant_name'] ?: 'Kosong')];
+        }
+        if (array_key_exists('qris_static_payload', $validated) && ($validated['qris_static_payload'] ?: null) !== $business->qris_static_payload) {
+            $changes[] = ['field' => 'qris_static_payload', 'label' => 'Payload QRIS Statis', 'from' => $business->qris_static_payload ? 'Terisi' : 'Kosong', 'to' => $validated['qris_static_payload'] ? 'Diperbarui' : 'Dihapus'];
+        }
+
         if (! empty($validated['clear_qris_image'])) {
+            if ($business->qris_image_data || $business->qris_image_url) {
+                $changes[] = ['field' => 'qris_image', 'label' => 'Gambar QRIS', 'from' => 'Ada gambar', 'to' => 'Dihapus'];
+            }
             $business->qris_image_url = null;
             $business->qris_image_data = null;
             $business->qris_image_mime = null;
@@ -105,6 +125,7 @@ class BusinessController extends ApiController
             $business->qris_image_mime = $parsed['mime'];
             $business->qris_image_token = Str::random(32);
             $business->qris_image_url = null;
+            $changes[] = ['field' => 'qris_image', 'label' => 'Gambar QRIS', 'from' => null, 'to' => 'Upload gambar QRIS baru'];
         } elseif (array_key_exists('qris_image_url', $validated)) {
             $url = trim((string) ($validated['qris_image_url'] ?? '')) ?: null;
             if ($url && $this->isInternalBusinessMediaUrl($url) && $business->qris_image_data) {
@@ -113,6 +134,14 @@ class BusinessController extends ApiController
                 if ($url && ! $this->qris->isSafeHttpUrl($url)) {
                     return $this->error('URL gambar QRIS harus menggunakan http:// atau https://.', 422);
                 }
+                if ($url !== $business->qris_image_url) {
+                    $changes[] = [
+                        'field' => 'qris_image',
+                        'label' => 'Gambar QRIS',
+                        'from' => $business->qris_image_url ?: ($business->qris_image_data ? 'Foto terunggah' : 'Kosong'),
+                        'to' => $url ?: 'Kosong',
+                    ];
+                }
                 $business->qris_image_url = $url;
                 $business->qris_image_data = null;
                 $business->qris_image_mime = null;
@@ -120,7 +149,7 @@ class BusinessController extends ApiController
             }
         }
 
-        DB::transaction(function () use ($request, $business, $validated): void {
+        DB::transaction(function () use ($request, $business, $validated, &$changes): void {
             $locked = Business::query()->whereKey($business->id)->lockForUpdate()->firstOrFail();
 
             if (array_key_exists('initial_capital', $validated)) {
@@ -133,6 +162,12 @@ class BusinessController extends ApiController
                     if ($nextCash < 0) {
                         abort(422, 'Modal awal tidak dapat diturunkan melebihi sisa kas usaha yang tersedia saat ini.');
                     }
+                    $changes[] = [
+                        'field' => 'initial_capital',
+                        'label' => 'Modal Awal',
+                        'from' => $this->pos->formatIDRPlain($prevCapital),
+                        'to' => $this->pos->formatIDRPlain($nextCapital),
+                    ];
                     $locked->initial_capital = $nextCapital;
                     $locked->cash_balance = $nextCash;
 
@@ -175,28 +210,52 @@ class BusinessController extends ApiController
             $locked->qris_image_mime = $business->qris_image_mime;
             $locked->qris_image_token = $business->qris_image_token;
             $locked->save();
+
+            if (! empty($changes)) {
+                $labels = collect($changes)->pluck('label')->implode(', ');
+                $this->pos->recordAuditLog(
+                    $locked,
+                    $request->user(),
+                    'business_updated',
+                    'business',
+                    $locked->id,
+                    "Memperbarui profil/pengaturan usaha ({$labels})",
+                    $changes
+                );
+            }
         });
 
         return $this->success(
             'Profil usaha & pengaturan modal berhasil diperbarui',
-            $this->pos->serializeBusiness($business->fresh('user'), (int) now()->month, (int) now()->year)
+            $this->pos->serializeBusiness($business->fresh('user'), (int) now()->month, (int) now()->year, $request->user())
         );
     }
 
     public function destroy(Request $request, Business $business): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id) {
-            return $this->error('Anda tidak memiliki akses ke usaha ini.', 403);
+        if (! $this->pos->canEditBusiness($request->user(), $business)) {
+            return $this->error('Anda tidak memiliki izin untuk menonaktifkan usaha ini.', 403);
         }
 
-        $business->update(['is_active' => false]);
+        if ($business->is_active) {
+            $business->update(['is_active' => false]);
+            $this->pos->recordAuditLog(
+                $business,
+                $request->user(),
+                'business_deactivated',
+                'business',
+                $business->id,
+                "Menonaktifkan unit usaha \"{$business->name}\"",
+                [['field' => 'is_active', 'label' => 'Status Usaha', 'from' => 'Aktif', 'to' => 'Nonaktif']]
+            );
+        }
 
         return $this->success('Usaha berhasil dinonaktifkan');
     }
 
     public function products(Request $request, Business $business): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id) {
+        if (! $this->pos->canViewBusiness($request->user(), $business)) {
             return $this->error('Anda tidak memiliki akses ke usaha ini.', 403);
         }
 
@@ -212,8 +271,8 @@ class BusinessController extends ApiController
 
     public function storeProduct(Request $request, Business $business): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id) {
-            return $this->error('Anda tidak memiliki akses ke usaha ini.', 403);
+        if (! $this->pos->canEditBusiness($request->user(), $business)) {
+            return $this->error('Anda tidak memiliki izin untuk menambah produk pada usaha ini.', 403);
         }
 
         $validated = $request->validate([
@@ -265,12 +324,26 @@ class BusinessController extends ApiController
             'is_active' => true,
         ]);
 
+        $this->pos->recordAuditLog(
+            $business,
+            $request->user(),
+            'product_created',
+            'product',
+            $product->id,
+            "Menambahkan produk \"{$product->name}\" (Harga {$this->pos->formatIDRPlain($product->selling_price)}, Stok ".($product->track_stock ? $product->stock : 'Tak Terbatas').')',
+            [
+                ['field' => 'name', 'label' => 'Produk', 'from' => null, 'to' => $product->name],
+                ['field' => 'selling_price', 'label' => 'Harga Jual', 'from' => null, 'to' => $this->pos->formatIDRPlain($product->selling_price)],
+                ['field' => 'stock', 'label' => 'Stok Awal', 'from' => null, 'to' => $product->track_stock ? (string) $product->stock : 'Tanpa batas'],
+            ]
+        );
+
         return $this->success('Produk POS berhasil ditambahkan', $this->pos->serializeProduct($product), 201);
     }
 
     public function updateProduct(Request $request, Business $business, BusinessProduct $product): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id || (int) $product->business_id !== (int) $business->id) {
+        if (! $this->pos->canEditBusiness($request->user(), $business) || (int) $product->business_id !== (int) $business->id) {
             return $this->error('Akses ditolak.', 403);
         }
 
@@ -290,7 +363,35 @@ class BusinessController extends ApiController
             'is_active' => ['sometimes', 'boolean'],
         ]);
 
+        $changes = [];
+        $prevName = $product->name;
+
+        if (array_key_exists('name', $validated) && trim((string) $validated['name']) !== $product->name) {
+            $changes[] = ['field' => 'name', 'label' => 'Nama Produk', 'from' => $product->name, 'to' => trim((string) $validated['name'])];
+        }
+        if (array_key_exists('sku', $validated) && (($validated['sku'] ?: null) !== $product->sku)) {
+            $changes[] = ['field' => 'sku', 'label' => 'Kode SKU', 'from' => $product->sku ?? '-', 'to' => $validated['sku'] ?: '-'];
+        }
+        if (array_key_exists('category', $validated) && trim((string) $validated['category']) !== $product->category) {
+            $changes[] = ['field' => 'category', 'label' => 'Kategori', 'from' => $product->category, 'to' => trim((string) $validated['category'])];
+        }
+        if (array_key_exists('selling_price', $validated) && round((float) $validated['selling_price'], 2) !== round((float) $product->selling_price, 2)) {
+            $changes[] = ['field' => 'selling_price', 'label' => 'Harga Jual', 'from' => $this->pos->formatIDRPlain($product->selling_price), 'to' => $this->pos->formatIDRPlain($validated['selling_price'])];
+        }
+        if (array_key_exists('cost_price', $validated) && round((float) $validated['cost_price'], 2) !== round((float) $product->cost_price, 2)) {
+            $changes[] = ['field' => 'cost_price', 'label' => 'Harga Modal (HPP)', 'from' => $this->pos->formatIDRPlain($product->cost_price), 'to' => $this->pos->formatIDRPlain($validated['cost_price'])];
+        }
+        if (array_key_exists('stock', $validated) && (int) $validated['stock'] !== (int) $product->stock) {
+            $changes[] = ['field' => 'stock', 'label' => 'Stok', 'from' => (string) $product->stock, 'to' => (string) $validated['stock']];
+        }
+        if (array_key_exists('track_stock', $validated) && (bool) $validated['track_stock'] !== (bool) $product->track_stock) {
+            $changes[] = ['field' => 'track_stock', 'label' => 'Lacak Stok', 'from' => $product->track_stock ? 'Ya' : 'Tidak', 'to' => $validated['track_stock'] ? 'Ya' : 'Tidak'];
+        }
+
         if (! empty($validated['clear_image'])) {
+            if ($product->image_data || $product->image_url) {
+                $changes[] = ['field' => 'image', 'label' => 'Foto Produk', 'from' => 'Ada foto', 'to' => 'Dihapus'];
+            }
             $product->image_url = null;
             $product->image_data = null;
             $product->image_mime = null;
@@ -301,6 +402,7 @@ class BusinessController extends ApiController
             $product->image_mime = $parsed['mime'];
             $product->image_token = Str::random(32);
             $product->image_url = null;
+            $changes[] = ['field' => 'image', 'label' => 'Foto Produk', 'from' => null, 'to' => 'Foto baru diunggah'];
         } elseif (array_key_exists('image_url', $validated)) {
             $url = trim((string) ($validated['image_url'] ?? '')) ?: null;
             if ($url && $this->isInternalBusinessMediaUrl($url) && $product->image_data) {
@@ -308,6 +410,14 @@ class BusinessController extends ApiController
             } else {
                 if ($url && ! $this->qris->isSafeHttpUrl($url)) {
                     return $this->error('URL gambar produk harus berupa link http:// atau https://.', 422);
+                }
+                if ($url !== $product->image_url) {
+                    $changes[] = [
+                        'field' => 'image',
+                        'label' => 'Foto Produk',
+                        'from' => $product->image_url ?: ($product->image_data ? 'Foto terunggah' : 'Kosong'),
+                        'to' => $url ?: 'Kosong',
+                    ];
                 }
                 $product->image_url = $url;
                 $product->image_data = null;
@@ -322,23 +432,56 @@ class BusinessController extends ApiController
         ])->all());
         $product->save();
 
+        if (! empty($changes)) {
+            $onlyStock = count($changes) === 1 && $changes[0]['field'] === 'stock';
+            $labels = collect($changes)->pluck('label')->implode(', ');
+            $this->pos->recordAuditLog(
+                $business,
+                $request->user(),
+                $onlyStock ? 'stock_adjusted' : 'product_updated',
+                'product',
+                $product->id,
+                $onlyStock
+                    ? "Menyesuaikan stok \"{$product->name}\" dari {$changes[0]['from']} menjadi {$changes[0]['to']}"
+                    : "Memperbarui produk \"{$prevName}\" ({$labels})",
+                $changes
+            );
+        }
+
         return $this->success('Produk POS berhasil diperbarui', $this->pos->serializeProduct($product));
     }
 
     public function destroyProduct(Request $request, Business $business, BusinessProduct $product): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id || (int) $product->business_id !== (int) $business->id) {
+        if (! $this->pos->canEditBusiness($request->user(), $business) || (int) $product->business_id !== (int) $business->id) {
             return $this->error('Akses ditolak.', 403);
         }
 
+        $prodId = $product->id;
+        $prodName = $product->name;
+        $sellingPrice = $product->selling_price;
+        $stock = $product->stock;
         $product->delete();
+
+        $this->pos->recordAuditLog(
+            $business,
+            $request->user(),
+            'product_deleted',
+            'product',
+            $prodId,
+            "Menghapus produk \"{$prodName}\" (Harga {$this->pos->formatIDRPlain($sellingPrice)}, Sisa stok {$stock})",
+            [
+                ['field' => 'name', 'label' => 'Produk Dihapus', 'from' => $prodName, 'to' => null],
+                ['field' => 'selling_price', 'label' => 'Harga Jual', 'from' => $this->pos->formatIDRPlain($sellingPrice), 'to' => null],
+            ]
+        );
 
         return $this->success('Produk POS berhasil dihapus');
     }
 
     public function orders(Request $request, Business $business): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id) {
+        if (! $this->pos->canViewBusiness($request->user(), $business)) {
             return $this->error('Anda tidak memiliki akses ke usaha ini.', 403);
         }
 
@@ -385,7 +528,7 @@ class BusinessController extends ApiController
 
     public function showOrder(Request $request, Business $business, PosOrder $order): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id || (int) $order->business_id !== (int) $business->id) {
+        if (! $this->pos->canViewBusiness($request->user(), $business) || (int) $order->business_id !== (int) $business->id) {
             return $this->error('Akses ditolak.', 403);
         }
 
@@ -394,12 +537,12 @@ class BusinessController extends ApiController
 
     public function confirmOrderPayment(Request $request, Business $business, PosOrder $order): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id || (int) $order->business_id !== (int) $business->id) {
+        if (! $this->pos->canEditBusiness($request->user(), $business) || (int) $order->business_id !== (int) $business->id) {
             return $this->error('Akses ditolak.', 403);
         }
 
         $confirmedBy = trim((string) $request->input('confirmed_by', 'Konfirmasi Kasir QRIS')) ?: 'Konfirmasi Kasir QRIS';
-        $result = $this->pos->confirmPayment($order, $confirmedBy);
+        $result = $this->pos->confirmPayment($order, $confirmedBy, $request->user());
 
         return $this->success(
             $result['already_paid']
@@ -411,7 +554,7 @@ class BusinessController extends ApiController
 
     public function cancelOrder(Request $request, Business $business, PosOrder $order): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id || (int) $order->business_id !== (int) $business->id) {
+        if (! $this->pos->canEditBusiness($request->user(), $business) || (int) $order->business_id !== (int) $business->id) {
             return $this->error('Akses ditolak.', 403);
         }
 
@@ -419,14 +562,27 @@ class BusinessController extends ApiController
             return $this->error('Order yang sudah lunas tidak dapat dibatalkan.', 422);
         }
 
+        $prevStatus = $order->payment_status;
         $order->update(['payment_status' => 'cancelled']);
+
+        if ($prevStatus !== 'cancelled') {
+            $this->pos->recordAuditLog(
+                $business,
+                $request->user(),
+                'pos_order_cancelled',
+                'order',
+                $order->id,
+                "Membatalkan order POS {$order->order_code} senilai {$this->pos->formatIDRPlain($order->total_amount)}",
+                [['field' => 'payment_status', 'label' => 'Status Order', 'from' => $prevStatus, 'to' => 'Dibatalkan']]
+            );
+        }
 
         return $this->success('Order POS dibatalkan.', $this->pos->serializeOrder($order->fresh()));
     }
 
     public function ledger(Request $request, Business $business): JsonResponse
     {
-        if ((int) $business->user_id !== (int) $request->user()->id) {
+        if (! $this->pos->canViewBusiness($request->user(), $business)) {
             return $this->error('Anda tidak memiliki akses ke usaha ini.', 403);
         }
 
@@ -457,8 +613,26 @@ class BusinessController extends ApiController
 
         return $this->success('Catatan kas usaha berhasil disimpan', [
             'entry' => $this->pos->serializeLedgerEntry($res['entry']),
-            'business' => $this->pos->serializeBusiness($res['business'], (int) now()->month, (int) now()->year),
+            'business' => $this->pos->serializeBusiness($res['business'], (int) now()->month, (int) now()->year, $request->user()),
         ], 201);
+    }
+
+    public function auditLogs(Request $request, Business $business): JsonResponse
+    {
+        if (! $this->pos->canViewBusiness($request->user(), $business)) {
+            return $this->error('Anda tidak memiliki akses ke usaha ini.', 403);
+        }
+
+        $logs = BusinessAuditLog::query()
+            ->with('user')
+            ->where('business_id', $business->id)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get()
+            ->map(fn (BusinessAuditLog $log) => $this->pos->serializeAuditLog($log, $business))
+            ->values();
+
+        return $this->success('Catatan perubahan sistem berhasil dimuat', $logs);
     }
 
     public function productImage(BusinessProduct $product, string $token): Response

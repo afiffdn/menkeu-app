@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  History,
   ImagePlus,
   Minus,
   Package,
@@ -19,13 +20,17 @@ import {
   ShoppingCart,
   Store,
   Trash2,
+  Users,
   Wallet,
 } from 'lucide-react';
+import { useAuth } from '../hooks/useAuth';
 import { usePeriod } from '../hooks/usePeriod';
 import { accountsApi, businessesApi, extractApiError, resolveApiMediaUrl } from '../services/api';
 import type {
   Account,
   Business,
+  BusinessAuditLog,
+  BusinessAuditLogAction,
   BusinessLedgerEntry,
   BusinessLedgerType,
   BusinessProduct,
@@ -40,7 +45,7 @@ import { ProductFormModal } from '../components/businesses/ProductFormModal';
 import { QrisPaymentModal } from '../components/businesses/QrisPaymentModal';
 import { Button, Card, EmptyState, ErrorBanner, Input, Modal, Select, StatCard } from '../components/ui/Primitives';
 
-type ActiveTab = 'pos' | 'products' | 'orders' | 'finance';
+type ActiveTab = 'pos' | 'products' | 'orders' | 'finance' | 'audit';
 
 interface CartRow {
   product: BusinessProduct;
@@ -97,6 +102,7 @@ function ProductMediaImage({
 }
 
 export function BusinessesPage() {
+  const { user, families } = useAuth();
   const { filters, dataVersion, triggerRefresh } = usePeriod();
 
   const [businesses, setBusinesses] = useState<Business[]>([]);
@@ -104,7 +110,10 @@ export function BusinessesPage() {
   const [products, setProducts] = useState<BusinessProduct[]>([]);
   const [orders, setOrders] = useState<PosOrder[]>([]);
   const [ledger, setLedger] = useState<BusinessLedgerEntry[]>([]);
+  const [auditLogs, setAuditLogs] = useState<BusinessAuditLog[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditActorFilter, setAuditActorFilter] = useState<string>('all');
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('pos');
   const [loading, setLoading] = useState(true);
@@ -191,18 +200,21 @@ export function BusinessesPage() {
       setSelectedBusinessId(targetId);
 
       if (targetId) {
-        const [prodList, ordList, ledList] = await Promise.all([
+        const [prodList, ordList, ledList, logList] = await Promise.all([
           businessesApi.products(targetId),
           businessesApi.orders(targetId),
           businessesApi.ledger(targetId),
+          businessesApi.auditLogs(targetId),
         ]);
         setProducts(prodList);
         setOrders(ordList);
         setLedger(ledList);
+        setAuditLogs(logList);
       } else {
         setProducts([]);
         setOrders([]);
         setLedger([]);
+        setAuditLogs([]);
       }
     } catch (err) {
       setError(extractApiError(err));
@@ -226,16 +238,18 @@ export function BusinessesPage() {
   }, [selectedBusiness]);
 
   const reloadSelectedBusinessDetails = async (bizId: number) => {
-    const [bizList, prodList, ordList, ledList] = await Promise.all([
+    const [bizList, prodList, ordList, ledList, logList] = await Promise.all([
       businessesApi.list({ month: filters.month, year: filters.year }),
       businessesApi.products(bizId),
       businessesApi.orders(bizId),
       businessesApi.ledger(bizId),
+      businessesApi.auditLogs(bizId),
     ]);
     setBusinesses(bizList);
     setProducts(prodList);
     setOrders(ordList);
     setLedger(ledList);
+    setAuditLogs(logList);
   };
 
   // Category & search filtering for POS
@@ -571,6 +585,34 @@ export function BusinessesPage() {
     [businesses]
   );
 
+  const canEditSelected = selectedBusiness ? selectedBusiness.can_edit !== false : true;
+  const isViewerInFamily = useMemo(() => {
+    if (!user || families.length === 0) return false;
+    const member = families[0]?.members?.find((m) => m.user_id === user.id);
+    return member?.role === 'viewer';
+  }, [user, families]);
+
+  const auditActors = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const log of auditLogs) {
+      if (!map.has(log.user_id)) map.set(log.user_id, log.actor_name);
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [auditLogs]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    return auditLogs.filter((log) => {
+      if (auditActorFilter !== 'all' && String(log.user_id) !== auditActorFilter) return false;
+      if (!q) return true;
+      return (
+        log.actor_name.toLowerCase().includes(q) ||
+        log.summary.toLowerCase().includes(q) ||
+        log.changes.some((c) => c.label.toLowerCase().includes(q))
+      );
+    });
+  }, [auditLogs, auditActorFilter, auditSearch]);
+
   const qrisPreviewImage = qrisImageBase64 || resolveApiMediaUrl(selectedBusiness?.qris_image_url);
 
   return (
@@ -578,11 +620,21 @@ export function BusinessesPage() {
       {/* Header + Business Selector + Add Business CTA */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div className="min-w-0 max-w-2xl">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Usaha &amp; Kasir POS
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Kelola kas usaha terpisah dari keuangan rumah tangga, lengkap dengan katalog foto produk, kasir POS, dan konfirmasi QRIS.
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+              Usaha &amp; Kasir POS
+            </h1>
+            {selectedBusiness && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[11px] font-semibold text-teal-800">
+                <Users className="w-3.5 h-3.5" />
+                {selectedBusiness.family_id
+                  ? `Usaha Keluarga · Pemilik: ${selectedBusiness.owner_name}`
+                  : `Pemilik: ${selectedBusiness.owner_name}`}
+              </span>
+            )}
+          </div>
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+            Kelola kas usaha bersama anggota keluarga secara terpisah dari kas rumah tangga, lengkap dengan catatan perubahan sistem.
           </p>
         </div>
 
@@ -604,18 +656,26 @@ export function BusinessesPage() {
               ))}
             </select>
           )}
-          {selectedBusiness && (
+          {selectedBusiness && canEditSelected && (
             <Button variant="outline" onClick={openEditBusinessModal}>
               <Settings2 className="w-4 h-4" />
               Atur Usaha &amp; Modal
             </Button>
           )}
-          <Button onClick={() => setCreateBizOpen(true)}>
-            <Plus className="w-4 h-4" />
-            Tambah Usaha Baru
-          </Button>
+          {!isViewerInFamily && (
+            <Button onClick={() => setCreateBizOpen(true)}>
+              <Plus className="w-4 h-4" />
+              Tambah Usaha Baru
+            </Button>
+          )}
         </div>
       </div>
+
+      {selectedBusiness && !canEditSelected && (
+        <div className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          Anda masuk dengan role <strong>Viewer</strong>. Anda dapat melihat seluruh data dan riwayat perubahan usaha, namun tidak dapat mengubah data.
+        </div>
+      )}
 
       {error && <ErrorBanner message={error} onRetry={loadAll} />}
 
@@ -644,8 +704,8 @@ export function BusinessesPage() {
             icon={<Store className="w-6 h-6" />}
             title="Belum ada usaha terdaftar"
             description="Tambahkan usaha pertama Anda kapan saja. Kas, stok produk, transaksi POS, dan konfirmasi QRIS otomatis terpisah dari keuangan rumah tangga, namun tetap terhitung dalam Total Kekayaan Anda."
-            actionLabel="Tambah Usaha Pertama"
-            onAction={() => setCreateBizOpen(true)}
+            actionLabel={isViewerInFamily ? undefined : 'Tambah Usaha Pertama'}
+            onAction={isViewerInFamily ? undefined : () => setCreateBizOpen(true)}
           />
         </Card>
       ) : (
@@ -698,6 +758,7 @@ export function BusinessesPage() {
                       icon: QrCode,
                     },
                     { id: 'finance', label: 'Keuangan & Pengaturan QRIS', icon: Settings2 },
+                    { id: 'audit', label: `Catatan Perubahan (${auditLogs.length})`, icon: History },
                   ] as const
                 ).map((tab) => {
                   const Icon = tab.icon;
@@ -722,31 +783,33 @@ export function BusinessesPage() {
                 })}
               </div>
 
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setEditingProduct(null);
-                    setProductModalOpen(true);
-                  }}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Tambah Produk
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setLedgerType('expense');
-                    setLedgerCategory('Operasional & Bahan');
-                    setLedgerModalOpen(true);
-                  }}
-                >
-                  <Wallet className="w-3.5 h-3.5" />
-                  Catat Biaya / Tarik Laba
-                </Button>
-              </div>
+              {canEditSelected && (
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setEditingProduct(null);
+                      setProductModalOpen(true);
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Produk
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setLedgerType('expense');
+                      setLedgerCategory('Operasional & Bahan');
+                      setLedgerModalOpen(true);
+                    }}
+                  >
+                    <Wallet className="w-3.5 h-3.5" />
+                    Catat Biaya / Tarik Laba
+                  </Button>
+                </div>
+              )}
             </div>
 
             {/* TAB 1: KASIR POS */}
@@ -790,11 +853,15 @@ export function BusinessesPage() {
                         icon={<ShoppingBag className="w-5 h-5" />}
                         title="Belum ada produk di etalase"
                         description="Tambahkan produk lengkap dengan gambar dan harga jual agar langsung tampil di kasir POS."
-                        actionLabel="Tambah Produk Pertama"
-                        onAction={() => {
-                          setEditingProduct(null);
-                          setProductModalOpen(true);
-                        }}
+                        actionLabel={canEditSelected ? 'Tambah Produk Pertama' : undefined}
+                        onAction={
+                          canEditSelected
+                            ? () => {
+                                setEditingProduct(null);
+                                setProductModalOpen(true);
+                              }
+                            : undefined
+                        }
                       />
                     </Card>
                   ) : (
@@ -861,11 +928,15 @@ export function BusinessesPage() {
                                 type="button"
                                 size="sm"
                                 className="w-full"
-                                disabled={outOfStock}
+                                disabled={outOfStock || !canEditSelected}
                                 onClick={() => addToCart(prod)}
                               >
                                 <Plus className="w-3.5 h-3.5" />
-                                {outOfStock ? 'Stok Habis' : 'Tambah ke Keranjang'}
+                                {!canEditSelected
+                                  ? 'Mode Lihat'
+                                  : outOfStock
+                                  ? 'Stok Habis'
+                                  : 'Tambah ke Keranjang'}
                               </Button>
                             </div>
                           </Card>
@@ -1052,7 +1123,7 @@ export function BusinessesPage() {
                       type="submit"
                       className="w-full"
                       size="lg"
-                      disabled={cart.length === 0 || checkingOut}
+                      disabled={cart.length === 0 || checkingOut || !canEditSelected}
                     >
                       {paymentMethod === 'qris' ? <QrCode className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
                       {checkingOut
@@ -1076,16 +1147,18 @@ export function BusinessesPage() {
                       Kelola foto produk, harga jual, harga modal, margin keuntungan, dan stok tersedia.
                     </p>
                   </div>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setEditingProduct(null);
-                      setProductModalOpen(true);
-                    }}
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Tambah Produk Baru
-                  </Button>
+                  {canEditSelected && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setEditingProduct(null);
+                        setProductModalOpen(true);
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Tambah Produk Baru
+                    </Button>
+                  )}
                 </div>
 
                 {products.length === 0 ? (
@@ -1093,11 +1166,15 @@ export function BusinessesPage() {
                     icon={<Package className="w-5 h-5" />}
                     title="Katalog produk masih kosong"
                     description="Tambahkan produk pertama lengkap dengan foto, harga modal, dan harga jual."
-                    actionLabel="Tambah Produk"
-                    onAction={() => {
-                      setEditingProduct(null);
-                      setProductModalOpen(true);
-                    }}
+                    actionLabel={canEditSelected ? 'Tambah Produk' : undefined}
+                    onAction={
+                      canEditSelected
+                        ? () => {
+                            setEditingProduct(null);
+                            setProductModalOpen(true);
+                          }
+                        : undefined
+                    }
                   />
                 ) : (
                   <div className="overflow-x-auto">
@@ -1148,57 +1225,71 @@ export function BusinessesPage() {
                               </td>
                               <td className="py-3 px-4">
                                 {prod.track_stock ? (
-                                  <div className="flex items-center justify-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      aria-label={`Kurangi stok ${prod.name}`}
-                                      onClick={() => handleQuickStockAdjust(prod, -1)}
-                                      className="w-6 h-6 rounded border border-slate-200 flex items-center justify-center hover:bg-slate-100 cursor-pointer"
-                                    >
-                                      <Minus className="w-3 h-3" />
-                                    </button>
-                                    <span
-                                      className={`w-8 text-center font-mono tabular-nums font-semibold ${
+                                  canEditSelected ? (
+                                    <div className="flex items-center justify-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        aria-label={`Kurangi stok ${prod.name}`}
+                                        onClick={() => handleQuickStockAdjust(prod, -1)}
+                                        className="w-6 h-6 rounded border border-slate-200 flex items-center justify-center hover:bg-slate-100 cursor-pointer"
+                                      >
+                                        <Minus className="w-3 h-3" />
+                                      </button>
+                                      <span
+                                        className={`w-8 text-center font-mono tabular-nums font-semibold ${
+                                          isLow ? 'text-red-600' : 'text-slate-900'
+                                        }`}
+                                      >
+                                        {prod.stock}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        aria-label={`Tambah stok ${prod.name}`}
+                                        onClick={() => handleQuickStockAdjust(prod, 1)}
+                                        className="w-6 h-6 rounded border border-slate-200 flex items-center justify-center hover:bg-slate-100 cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <p
+                                      className={`text-center font-mono tabular-nums font-semibold ${
                                         isLow ? 'text-red-600' : 'text-slate-900'
                                       }`}
                                     >
                                       {prod.stock}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      aria-label={`Tambah stok ${prod.name}`}
-                                      onClick={() => handleQuickStockAdjust(prod, 1)}
-                                      className="w-6 h-6 rounded border border-slate-200 flex items-center justify-center hover:bg-slate-100 cursor-pointer"
-                                    >
-                                      <Plus className="w-3 h-3" />
-                                    </button>
-                                  </div>
+                                    </p>
+                                  )
                                 ) : (
                                   <p className="text-center text-slate-400">Tanpa batas</p>
                                 )}
                               </td>
                               <td className="py-3 px-4 text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    aria-label={`Edit produk ${prod.name}`}
-                                    onClick={() => {
-                                      setEditingProduct(prod);
-                                      setProductModalOpen(true);
-                                    }}
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    aria-label={`Hapus produk ${prod.name}`}
-                                    onClick={() => handleDeleteProduct(prod)}
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5 text-red-600" />
-                                  </Button>
-                                </div>
+                                {canEditSelected ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      aria-label={`Edit produk ${prod.name}`}
+                                      onClick={() => {
+                                        setEditingProduct(prod);
+                                        setProductModalOpen(true);
+                                      }}
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      aria-label={`Hapus produk ${prod.name}`}
+                                      onClick={() => handleDeleteProduct(prod)}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5 text-red-600" />
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400">Lihat saja</span>
+                                )}
                               </td>
                             </tr>
                           );
@@ -1305,7 +1396,7 @@ export function BusinessesPage() {
                               variant={isPending ? 'primary' : 'outline'}
                               onClick={() => setActiveOrderModal(ord)}
                             >
-                              {isPending ? (
+                              {isPending && canEditSelected ? (
                                 <>
                                   <QrCode className="w-3.5 h-3.5" />
                                   Scan / Konfirmasi
@@ -1313,7 +1404,7 @@ export function BusinessesPage() {
                               ) : (
                                 <>
                                   <Receipt className="w-3.5 h-3.5" />
-                                  Lihat Struk
+                                  {isPending ? 'Lihat QRIS' : 'Lihat Struk'}
                                 </>
                               )}
                             </Button>
@@ -1338,30 +1429,32 @@ export function BusinessesPage() {
                         Mutasi penjualan POS, belanja operasional usaha, tambah modal, dan tarik laba ke akun keluarga.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setLedgerType('expense');
-                          setLedgerCategory('Belanja Bahan');
-                          setLedgerModalOpen(true);
-                        }}
-                      >
-                        Catat Biaya
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          setLedgerType('profit_withdrawal');
-                          setLedgerCategory('Tarik Laba Usaha');
-                          setLedgerAccountId(accounts[0] ? String(accounts[0].id) : '');
-                          setLedgerModalOpen(true);
-                        }}
-                      >
-                        Tarik Laba ke Akun
-                      </Button>
-                    </div>
+                    {canEditSelected && (
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setLedgerType('expense');
+                            setLedgerCategory('Belanja Bahan');
+                            setLedgerModalOpen(true);
+                          }}
+                        >
+                          Catat Biaya
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setLedgerType('profit_withdrawal');
+                            setLedgerCategory('Tarik Laba Usaha');
+                            setLedgerAccountId(accounts[0] ? String(accounts[0].id) : '');
+                            setLedgerModalOpen(true);
+                          }}
+                        >
+                          Tarik Laba ke Akun
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="px-5 py-3 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
@@ -1371,10 +1464,12 @@ export function BusinessesPage() {
                         {formatIDR(selectedBusiness.initial_capital)}
                       </span>
                     </div>
-                    <Button size="sm" variant="outline" onClick={openEditBusinessModal}>
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Ubah / Reset Modal Awal
-                    </Button>
+                    {canEditSelected && (
+                      <Button size="sm" variant="outline" onClick={openEditBusinessModal}>
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Ubah / Reset Modal Awal
+                      </Button>
+                    )}
                   </div>
 
                   {ledger.length === 0 ? (
@@ -1513,12 +1608,145 @@ export function BusinessesPage() {
                       </p>
                     </div>
 
-                    <Button type="submit" disabled={savingQrisConfig} className="w-full">
+                    <Button type="submit" disabled={savingQrisConfig || !canEditSelected} className="w-full">
                       {savingQrisConfig ? 'Menyimpan Pengaturan...' : 'Simpan Pengaturan QRIS'}
                     </Button>
                   </form>
                 </Card>
               </div>
+            )}
+
+            {/* TAB 5: CATATAN PERUBAHAN SISTEM (AUDIT LOG) */}
+            {activeTab === 'audit' && (
+              <Card className="overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                      <History className="w-4 h-4 text-teal-700" />
+                      Catatan Perubahan Sistem ({selectedBusiness.name})
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Rekam jejak otomatis setiap perubahan produk, stok, harga, kas, pengaturan usaha, dan transaksi POS oleh anggota keluarga.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="search"
+                        aria-label="Cari catatan perubahan"
+                        value={auditSearch}
+                        onChange={(e) => setAuditSearch(e.target.value)}
+                        placeholder="Cari perubahan atau nama..."
+                        className="h-9 pl-8 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+                      />
+                    </div>
+                    <select
+                      aria-label="Filter pelaku perubahan"
+                      value={auditActorFilter}
+                      onChange={(e) => setAuditActorFilter(e.target.value)}
+                      className="h-9 px-3 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700"
+                    >
+                      <option value="all">Semua Anggota</option>
+                      {auditActors.map((a) => (
+                        <option key={a.id} value={String(a.id)}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {filteredAuditLogs.length === 0 ? (
+                  <EmptyState
+                    icon={<History className="w-5 h-5" />}
+                    title="Belum ada catatan perubahan"
+                    description="Setiap kali Anda atau anggota keluarga menambah, mengubah, atau menghapus data usaha & POS, catatannya otomatis tercatat di sini."
+                  />
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {filteredAuditLogs.map((log) => {
+                      const actionBadgeMap: Record<
+                        BusinessAuditLogAction,
+                        { label: string; tone: string }
+                      > = {
+                        business_created: { label: 'Usaha Baru', tone: 'bg-teal-50 text-teal-800 border-teal-200' },
+                        business_updated: { label: 'Ubah Usaha', tone: 'bg-sky-50 text-sky-800 border-sky-200' },
+                        business_deactivated: { label: 'Nonaktif Usaha', tone: 'bg-red-50 text-red-700 border-red-200' },
+                        product_created: { label: 'Tambah Produk', tone: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+                        product_updated: { label: 'Edit Produk', tone: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
+                        product_deleted: { label: 'Hapus Produk', tone: 'bg-red-50 text-red-700 border-red-200' },
+                        stock_adjusted: { label: 'Ubah Stok', tone: 'bg-amber-50 text-amber-800 border-amber-200' },
+                        pos_order_created: { label: 'Tagihan QRIS', tone: 'bg-amber-50 text-amber-800 border-amber-200' },
+                        pos_order_paid: { label: 'Transaksi Lunas', tone: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+                        pos_order_cancelled: { label: 'Batal Order', tone: 'bg-slate-100 text-slate-700 border-slate-200' },
+                        ledger_entry_created: { label: 'Mutasi Kas', tone: 'bg-purple-50 text-purple-800 border-purple-200' },
+                      };
+                      const meta = actionBadgeMap[log.action] ?? {
+                        label: 'Perubahan',
+                        tone: 'bg-slate-100 text-slate-700 border-slate-200',
+                      };
+                      const initials = log.actor_name
+                        .split(' ')
+                        .slice(0, 2)
+                        .map((part) => part[0]?.toUpperCase() ?? '')
+                        .join('');
+
+                      return (
+                        <div key={log.id} className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-slate-50/70">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                              {initials || 'PG'}
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-bold text-slate-900">
+                                  {log.actor_name}
+                                </span>
+                                {log.actor_relationship && (
+                                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                                    {log.actor_relationship}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold ${meta.tone}`}
+                                >
+                                  {meta.label}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-700 leading-relaxed">
+                                {log.summary}
+                              </p>
+                              {log.changes.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pt-1">
+                                  {log.changes.map((c, idx) => (
+                                    <span
+                                      key={`${log.id}-${c.field}-${idx}`}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] text-slate-600"
+                                    >
+                                      <strong className="font-semibold text-slate-800">{c.label}:</strong>
+                                      {c.from ? (
+                                        <>
+                                          <span className="line-through text-slate-400">{c.from}</span>
+                                          <span>→</span>
+                                        </>
+                                      ) : null}
+                                      <span className="font-semibold text-slate-900">{c.to ?? 'Dihapus'}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0 sm:pt-0.5">
+                            {formatDateTimeID(log.created_at)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Card>
             )}
           </>
         )
@@ -1818,6 +2046,7 @@ export function BusinessesPage() {
       <QrisPaymentModal
         open={Boolean(activeOrderModal)}
         order={activeOrderModal}
+        canEdit={canEditSelected}
         onClose={() => setActiveOrderModal(null)}
         onOrderUpdated={handleOrderUpdatedInModal}
       />

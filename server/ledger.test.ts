@@ -196,12 +196,16 @@ test('newly registered independent user cannot view any data from existing users
 
 test('POS QRIS order stays pending until confirmed, isolates cashflow from household, and updates Total Kekayaan', async () => {
   const {
+    computeUserBusinessOverview,
     confirmPosOrderPayment,
     createBusiness,
     createBusinessLedgerEntry,
     createBusinessProduct,
     createPosOrder,
+    hydrateBusiness,
+    listBusinessAuditLogs,
     updateBusiness,
+    updateBusinessProduct,
   } = await import('./business');
 
   const state = createDemoSeedState();
@@ -280,9 +284,114 @@ test('POS QRIS order stays pending until confirmed, isolates cashflow from house
     (err: unknown) => err instanceof DomainError && err.status === 422
   );
 
-  // Ownership isolation: user 2 cannot access user 1's business
+  // Family collaboration: wife (user 2, admin in same family) CAN view, edit, and create products & audit logs
+  const wifeProduct = createBusinessProduct(state, 2, biz.id, {
+    name: 'Es Jeruk Segar',
+    category: 'Minuman',
+    selling_price: 8000,
+    cost_price: 3000,
+    stock: 15,
+  });
+  assert.equal(wifeProduct.name, 'Es Jeruk Segar');
+
+  const wifeUpdatedProduct = updateBusinessProduct(state, 2, biz.id, wifeProduct.id, {
+    selling_price: 9000,
+    stock: 20,
+  });
+  assert.equal(wifeUpdatedProduct.selling_price, 9000);
+  assert.equal(wifeUpdatedProduct.stock, 20);
+
+  // Legacy business without explicit family_id also resolves via owner's primary family
+  const rawBiz = state.businesses.find((b) => b.id === biz.id)!;
+  rawBiz.family_id = null;
+  const stockAdjust = updateBusinessProduct(state, 2, biz.id, wifeProduct.id, { stock: 25 });
+  assert.equal(stockAdjust.stock, 25);
+
+  // Dashboard business overview for wife includes family business balance
+  const wifeOverview = computeUserBusinessOverview(state, 2, 11, 2026);
+  assert.ok(wifeOverview.count >= 1);
+  assert.ok(wifeOverview.total_cash_balance >= 2100000);
+
+  // Audit logs & family notifications capture actor, action, and field diffs
+  const auditLogs = listBusinessAuditLogs(state, 1, biz.id);
+  const stockLog = auditLogs.find((l) => l.action === 'stock_adjusted' && l.user_id === 2);
+  assert.ok(stockLog);
+  assert.equal(stockLog.actor_name, 'Sari Lestari');
+  assert.equal(stockLog.actor_relationship, 'Pasangan');
+  assert.equal(stockLog.changes[0]?.from, '20');
+  assert.equal(stockLog.changes[0]?.to, '25');
+
+  const editLog = auditLogs.find((l) => l.action === 'product_updated' && l.user_id === 2);
+  assert.ok(editLog);
+  assert.ok(editLog.changes.some((c) => c.field === 'selling_price'));
+
+  assert.ok(
+    state.notifications.some(
+      (n) => n.user_id === 1 && n.title.includes(biz.name) && n.message.includes('Sari Lestari')
+    )
+  );
+
+  // Viewer member in same family can view & read audit logs, but gets 403 on writes
+  const viewerId = 77;
+  state.users.push({
+    id: viewerId,
+    name: 'Tamu Keluarga',
+    email: 'viewer@familyfinance.id',
+    password_hash: 'hash',
+    avatar_url: null,
+    currency: 'IDR',
+    created_at: new Date().toISOString(),
+  });
+  state.family_members.push({
+    id: 77,
+    family_id: 1,
+    user_id: viewerId,
+    role: 'viewer',
+    relationship: 'Keluarga',
+    can_view_private: false,
+    joined_at: new Date().toISOString(),
+  });
+  const viewerView = hydrateBusiness(state, biz.id, 11, 2026, viewerId)!;
+  assert.equal(viewerView.can_edit, false);
+  assert.ok(listBusinessAuditLogs(state, viewerId, biz.id).length > 0);
   assert.throws(
-    () => createBusinessProduct(state, 2, biz.id, { name: 'Ilegal', selling_price: 1000 }),
+    () => createBusinessProduct(state, viewerId, biz.id, { name: 'Dilarang Viewer', selling_price: 5000 }),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
+
+  // Outsider user in a separate family gets 403 on both view and write
+  const outsiderId = 88;
+  state.users.push({
+    id: outsiderId,
+    name: 'Orang Luar',
+    email: 'luar@example.com',
+    password_hash: 'hash',
+    avatar_url: null,
+    currency: 'IDR',
+    created_at: new Date().toISOString(),
+  });
+  state.families.push({
+    id: 88,
+    name: 'Keluarga Lain',
+    owner_id: outsiderId,
+    description: null,
+    created_at: new Date().toISOString(),
+  });
+  state.family_members.push({
+    id: 88,
+    family_id: 88,
+    user_id: outsiderId,
+    role: 'owner',
+    relationship: 'Kepala Keluarga',
+    can_view_private: false,
+    joined_at: new Date().toISOString(),
+  });
+  assert.throws(
+    () => listBusinessAuditLogs(state, outsiderId, biz.id),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
+  assert.throws(
+    () => createBusinessProduct(state, outsiderId, biz.id, { name: 'Ilegal', selling_price: 1000 }),
     (err: unknown) => err instanceof DomainError && err.status === 403
   );
 });

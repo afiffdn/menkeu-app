@@ -35,19 +35,22 @@ import {
   updateTransaction,
 } from './server/ledger';
 import {
-  assertBusinessOwner,
+  assertBusinessAccess,
   cancelPosOrder,
+  canViewBusiness,
   confirmPosOrderByReference,
   confirmPosOrderPayment,
   createBusiness,
   createBusinessLedgerEntry,
   createBusinessProduct,
   createPosOrder,
+  deactivateBusiness,
   deleteBusinessProduct,
   hydrateBusiness,
   hydrateBusinessLedgerEntry,
   hydrateBusinessProduct,
   hydratePosOrder,
+  listBusinessAuditLogs,
   updateBusiness,
   updateBusinessProduct,
 } from './server/business';
@@ -2042,9 +2045,9 @@ async function bootstrapServer() {
     const year = Number(req.query.year) || now.getFullYear();
 
     const list = state.businesses
-      .filter((b) => b.user_id === req.userId)
+      .filter((b) => canViewBusiness(state, req.userId!, b))
       .sort((a, b) => b.id - a.id)
-      .map((b) => hydrateBusiness(state, b.id, month, year)!)
+      .map((b) => hydrateBusiness(state, b.id, month, year, req.userId!)!)
       .filter(Boolean);
 
     return sendSuccess(res, 'Daftar usaha berhasil dimuat', list);
@@ -2077,8 +2080,8 @@ async function bootstrapServer() {
     const month = Number(req.query.month) || now.getMonth() + 1;
     const year = Number(req.query.year) || now.getFullYear();
     try {
-      assertBusinessOwner(state, req.userId!, Number(req.params.id));
-      const biz = hydrateBusiness(state, Number(req.params.id), month, year);
+      assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
+      const biz = hydrateBusiness(state, Number(req.params.id), month, year, req.userId!);
       return sendSuccess(res, 'Detail usaha berhasil dimuat', biz);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
@@ -2130,9 +2133,7 @@ async function bootstrapServer() {
   api.delete('/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
     try {
       mutateDb((state) => {
-        const biz = assertBusinessOwner(state, req.userId!, Number(req.params.id));
-        biz.is_active = false;
-        biz.updated_at = new Date().toISOString();
+        deactivateBusiness(state, req.userId!, Number(req.params.id));
       });
       return sendSuccess(res, 'Usaha berhasil dinonaktifkan', null);
     } catch (err) {
@@ -2144,7 +2145,7 @@ async function bootstrapServer() {
   api.get('/businesses/:id/products', requireAuth, (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
-      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
       const products = state.business_products
         .filter((p) => p.business_id === Number(req.params.id))
         .sort((a, b) => b.id - a.id)
@@ -2228,7 +2229,7 @@ async function bootstrapServer() {
   api.get('/businesses/:id/orders', requireAuth, (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
-      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
       const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
       const orders = state.pos_orders
         .filter((o) => o.business_id === Number(req.params.id))
@@ -2278,7 +2279,7 @@ async function bootstrapServer() {
   api.get('/businesses/:id/orders/:orderId', requireAuth, (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
-      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
       const order = hydratePosOrder(state, Number(req.params.orderId));
       if (!order || order.business_id !== Number(req.params.id)) {
         return sendError(res, 'Order POS tidak ditemukan.', 404);
@@ -2333,7 +2334,7 @@ async function bootstrapServer() {
   api.get('/businesses/:id/ledger', requireAuth, (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
-      assertBusinessOwner(state, req.userId!, Number(req.params.id));
+      assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
       const entries = state.business_ledger_entries
         .filter((e) => e.business_id === Number(req.params.id))
         .sort((a, b) => b.entry_date.localeCompare(a.entry_date) || b.id - a.id)
@@ -2362,6 +2363,17 @@ async function bootstrapServer() {
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
       return sendError(res, 'Gagal menyimpan catatan kas usaha.', 500);
+    }
+  });
+
+  api.get('/businesses/:id/audit-logs', requireAuth, (req: AuthedRequest, res) => {
+    const state = getDbState();
+    try {
+      const logs = listBusinessAuditLogs(state, req.userId!, Number(req.params.id));
+      return sendSuccess(res, 'Catatan perubahan sistem berhasil dimuat', logs);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal memuat catatan perubahan sistem.', 500);
     }
   });
 
