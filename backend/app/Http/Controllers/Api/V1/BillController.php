@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Requests\Api\V1\StoreBillRequest;
+use App\Models\Account;
 use App\Models\Bill;
 use App\Models\BillPayment;
 use App\Models\Category;
@@ -37,8 +38,16 @@ class BillController extends ApiController
             return $this->error('Role Viewer tidak diizinkan menambahkan tagihan.', 403);
         }
 
+        $validated = $request->validated();
+        if (! empty($validated['account_id'])) {
+            $account = Account::query()->find($validated['account_id']);
+            if (! $account || ! $this->policy->view($request->user(), $account)) {
+                return $this->error('Anda tidak memiliki akses ke akun tersebut.', 403);
+            }
+        }
+
         $bill = Bill::query()->create([
-            ...$request->validated(),
+            ...$validated,
             'user_id' => $request->user()->id,
             'family_id' => $familyId,
             'status' => 'unpaid',
@@ -61,6 +70,13 @@ class BillController extends ApiController
             'status' => ['sometimes', 'in:unpaid,paid,overdue'],
             'account_id' => ['nullable', 'integer', 'exists:accounts,id'],
         ]);
+
+        if (! empty($validated['account_id'])) {
+            $account = Account::query()->find($validated['account_id']);
+            if (! $account || ! $this->policy->view($request->user(), $account)) {
+                return $this->error('Anda tidak memiliki akses ke akun tersebut.', 403);
+            }
+        }
 
         $bill->update($validated);
 

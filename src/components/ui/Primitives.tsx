@@ -12,7 +12,7 @@ export function Card({
   return (
     <div
       className={cn(
-        'bg-white border border-slate-200 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]',
+        'bg-white border border-slate-200/70 rounded-[15px] shadow-[0_3.5px_5.5px_rgba(0,0,0,0.02)]',
         className
       )}
     >
@@ -35,9 +35,9 @@ export function Button({
 }: ButtonProps) {
   const variants = {
     primary:
-      'bg-emerald-600 text-white hover:bg-emerald-700 focus-visible:ring-emerald-600 border border-transparent',
+      'bg-teal-700 text-white hover:bg-teal-800 focus-visible:ring-teal-700 border border-transparent shadow-[0_2px_4px_rgba(15,118,110,0.18)]',
     secondary:
-      'bg-slate-900 text-white hover:bg-slate-800 focus-visible:ring-slate-900 border border-transparent',
+      'bg-[#1F2733] text-white hover:bg-slate-800 focus-visible:ring-slate-900 border border-transparent',
     outline:
       'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200 focus-visible:ring-slate-400',
     ghost:
@@ -86,7 +86,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           ref={ref}
           id={inputId}
           className={cn(
-            'w-full h-10 px-3 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600',
+            'w-full h-10 px-3 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600',
             error ? 'border-red-500' : 'border-slate-200',
             className
           )}
@@ -118,7 +118,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
           ref={ref}
           id={selectId}
           className={cn(
-            'w-full h-10 px-3 text-sm bg-white border rounded-lg text-slate-900 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600',
+            'w-full h-10 px-3 text-sm bg-white border rounded-lg text-slate-900 transition-colors focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600',
             error ? 'border-red-500' : 'border-slate-200',
             className
           )}
@@ -152,7 +152,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           ref={ref}
           id={areaId}
           className={cn(
-            'w-full p-3 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600',
+            'w-full p-3 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600',
             error ? 'border-red-500' : 'border-slate-200',
             className
           )}

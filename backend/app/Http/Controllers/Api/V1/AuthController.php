@@ -200,17 +200,9 @@ HTML;
                 'email' => $email,
                 'error' => $e->getMessage(),
             ]);
-            error_log('[ResetPasswordMailError] '.$e->getMessage());
-
-            $detail = trim(preg_replace('/\s+/', ' ', strip_tags($e->getMessage())) ?? '');
-            if (strlen($detail) > 220) {
-                $detail = substr($detail, 0, 220).'...';
-            }
 
             return $this->error(
-                $detail !== ''
-                    ? 'Gagal mengirim email konfirmasi: '.$detail
-                    : 'Gagal mengirim email konfirmasi. Periksa konfigurasi BREVO_API_KEY atau RESEND_API_KEY di Railway Variables.',
+                'Gagal mengirim email konfirmasi saat ini. Silakan periksa konfigurasi layanan email di server atau coba lagi nanti.',
                 503
             );
         }

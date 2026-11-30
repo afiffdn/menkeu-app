@@ -290,6 +290,13 @@ export function createTransaction(
     }
   }
 
+  if (input.attachment_id) {
+    const att = state.attachments.find((a) => a.id === input.attachment_id);
+    if (!att || att.user_id !== currentUserId) {
+      throw new DomainError('Lampiran bukti transaksi tidak valid atau bukan milik Anda.', 403);
+    }
+  }
+
   const now = new Date().toISOString();
   const id = nextId(state, 'transactions');
   const datePart = input.transaction_date.replaceAll('-', '').slice(0, 6);
@@ -371,6 +378,13 @@ export function updateTransaction(
     const cat = state.categories.find((c) => c.id === nextCategoryId);
     if (!cat || cat.type !== nextType) {
       throw new DomainError('Kategori tidak sesuai dengan jenis transaksi.', 422);
+    }
+  }
+
+  if (input.attachment_id !== undefined && input.attachment_id !== null) {
+    const att = state.attachments.find((a) => a.id === input.attachment_id);
+    if (!att || att.user_id !== currentUserId) {
+      throw new DomainError('Lampiran bukti transaksi tidak valid atau bukan milik Anda.', 403);
     }
   }
 
@@ -559,6 +573,9 @@ export function addSavingsContribution(
     // Asset allocation transfer out of source account without counting as consumptive expense
     const src = state.accounts.find((a) => a.id === input.source_account_id && !a.deleted_at);
     if (!src) throw new DomainError('Akun sumber tidak ditemukan.', 404);
+    if (!canViewRecord(state, currentUserId, src) || !src.is_active) {
+      throw new DomainError('Anda tidak memiliki akses ke akun sumber ini atau akun tidak aktif.', 403);
+    }
     if (src.current_balance < amount) {
       throw new DomainError('Saldo akun sumber tidak mencukupi.', 422);
     }

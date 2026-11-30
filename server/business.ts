@@ -340,6 +340,7 @@ export function updateBusiness(
     name?: string;
     category?: string;
     description?: string | null;
+    initial_capital?: number;
     qris_merchant_name?: string | null;
     qris_static_payload?: string | null;
     qris_image_url?: string | null;
@@ -357,6 +358,65 @@ export function updateBusiness(
   }
   if (input.category !== undefined) biz.category = input.category.trim() || 'Umum';
   if (input.description !== undefined) biz.description = input.description?.trim() || null;
+
+  if (input.initial_capital !== undefined) {
+    const rawCap = Number(input.initial_capital);
+    if (!Number.isFinite(rawCap) || rawCap < 0) {
+      throw new DomainError('Modal awal usaha tidak boleh bernilai negatif.', 422, {
+        initial_capital: ['Modal awal usaha minimal Rp0.'],
+      });
+    }
+    const nextCapital = Math.round(rawCap * 100) / 100;
+    const prevCapital = Number(biz.initial_capital) || 0;
+    const delta = Math.round((nextCapital - prevCapital) * 100) / 100;
+
+    if (delta !== 0) {
+      const nextCash = Math.round((Number(biz.cash_balance) + delta) * 100) / 100;
+      if (nextCash < 0) {
+        throw new DomainError(
+          'Modal awal tidak dapat diturunkan melebihi sisa kas usaha yang tersedia saat ini.',
+          422,
+          { initial_capital: ['Saldo kas usaha tidak mencukupi untuk penurunan modal sebesar ini.'] }
+        );
+      }
+      biz.initial_capital = nextCapital;
+      biz.cash_balance = nextCash;
+
+      const unlinkedEntryIdx = state.business_ledger_entries.findIndex(
+        (e) =>
+          e.business_id === biz.id &&
+          e.type === 'capital_in' &&
+          e.category === 'Modal Awal' &&
+          !e.linked_transaction_id
+      );
+
+      if (unlinkedEntryIdx !== -1) {
+        if (nextCapital === 0) {
+          state.business_ledger_entries.splice(unlinkedEntryIdx, 1);
+        } else {
+          state.business_ledger_entries[unlinkedEntryIdx].amount = nextCapital;
+          state.business_ledger_entries[unlinkedEntryIdx].notes = `Modal awal ${biz.name} (diatur ulang)`;
+        }
+      } else if (nextCapital > 0 && prevCapital === 0) {
+        const nowIso = new Date().toISOString();
+        state.business_ledger_entries.push({
+          id: nextId(state, 'business_ledger_entries'),
+          business_id: biz.id,
+          user_id: currentUserId,
+          type: 'capital_in',
+          amount: nextCapital,
+          entry_date: nowIso.slice(0, 10),
+          category: 'Modal Awal',
+          notes: `Modal awal ${biz.name}`,
+          pos_order_id: null,
+          target_account_id: null,
+          linked_transaction_id: null,
+          created_at: nowIso,
+        });
+      }
+    }
+  }
+
   if (input.qris_merchant_name !== undefined) biz.qris_merchant_name = input.qris_merchant_name?.trim() || null;
   if (input.qris_static_payload !== undefined) biz.qris_static_payload = input.qris_static_payload?.trim() || null;
   if (input.is_active !== undefined) biz.is_active = Boolean(input.is_active);
@@ -787,13 +847,21 @@ export function confirmPosOrderPayment(
 export function confirmPosOrderByReference(
   state: DatabaseState,
   referenceOrOrderCode: string,
-  confirmedBy = 'Webhook QRIS'
+  confirmedBy = 'Webhook QRIS',
+  expectedAmount?: number | null
 ): { order: PosOrder; already_paid: boolean } {
   const order = state.pos_orders.find(
     (o) => o.order_code === referenceOrOrderCode || o.qris_reference === referenceOrOrderCode
   );
   if (!order) {
     throw new DomainError('Referensi order QRIS tidak ditemukan.', 404);
+  }
+  if (
+    expectedAmount !== undefined &&
+    expectedAmount !== null &&
+    (!Number.isFinite(expectedAmount) || Math.abs(Number(order.total_amount) - expectedAmount) > 0.01)
+  ) {
+    throw new DomainError('Nominal pembayaran webhook tidak sesuai dengan total tagihan order.', 422);
   }
   return confirmPosOrderPayment(state, order.user_id, order.business_id, order.id, confirmedBy);
 }

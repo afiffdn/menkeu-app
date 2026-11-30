@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Models\Account;
 use App\Models\EmergencyFund;
 use App\Policies\FinancialRecordPolicy;
 use App\Services\ReportService;
@@ -39,6 +40,15 @@ class EmergencyFundController extends ApiController
             'account_ids.*' => ['integer', 'exists:accounts,id'],
         ]);
 
+        if (! empty($validated['account_ids'])) {
+            foreach ($validated['account_ids'] as $accountId) {
+                $account = Account::query()->find($accountId);
+                if (! $account || ! $this->policy->view($request->user(), $account)) {
+                    return $this->error('Anda tidak memiliki akses ke salah satu akun yang dipilih.', 403);
+                }
+            }
+        }
+
         $fund = EmergencyFund::query()->create([
             ...$validated,
             'user_id' => $request->user()->id,
@@ -61,6 +71,15 @@ class EmergencyFundController extends ApiController
             'account_ids' => ['nullable', 'array'],
             'account_ids.*' => ['integer', 'exists:accounts,id'],
         ]);
+
+        if (! empty($validated['account_ids'])) {
+            foreach ($validated['account_ids'] as $accountId) {
+                $account = Account::query()->find($accountId);
+                if (! $account || ! $this->policy->view($request->user(), $account)) {
+                    return $this->error('Anda tidak memiliki akses ke salah satu akun yang dipilih.', 403);
+                }
+            }
+        }
 
         $emergencyFund->update($validated);
 

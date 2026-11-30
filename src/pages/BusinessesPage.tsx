@@ -105,6 +105,14 @@ export function BusinessesPage() {
   const [newBizQrisName, setNewBizQrisName] = useState('');
   const [creatingBiz, setCreatingBiz] = useState(false);
 
+  // Edit Business & Reset Initial Capital modal
+  const [editBizOpen, setEditBizOpen] = useState(false);
+  const [editBizName, setEditBizName] = useState('');
+  const [editBizCategory, setEditBizCategory] = useState(BUSINESS_CATEGORIES[0]);
+  const [editBizDesc, setEditBizDesc] = useState('');
+  const [editBizCapital, setEditBizCapital] = useState('0');
+  const [savingEditBiz, setSavingEditBiz] = useState(false);
+
   // Product modal
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<BusinessProduct | null>(null);
@@ -376,6 +384,50 @@ export function BusinessesPage() {
     }
   };
 
+  const openEditBusinessModal = () => {
+    if (!selectedBusiness) return;
+    setError(null);
+    setEditBizName(selectedBusiness.name);
+    setEditBizCategory(selectedBusiness.category || BUSINESS_CATEGORIES[0]);
+    setEditBizDesc(selectedBusiness.description || '');
+    setEditBizCapital(String(selectedBusiness.initial_capital ?? 0));
+    setEditBizOpen(true);
+  };
+
+  const handleUpdateBusiness = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBusiness) return;
+    setError(null);
+    if (editBizName.trim().length < 2) {
+      setError('Nama usaha minimal 2 karakter.');
+      return;
+    }
+    const parsedCapital = Number(editBizCapital);
+    if (!Number.isFinite(parsedCapital) || parsedCapital < 0) {
+      setError('Modal awal usaha minimal Rp0.');
+      return;
+    }
+    setSavingEditBiz(true);
+    try {
+      const updated = await businessesApi.update(selectedBusiness.id, {
+        name: editBizName.trim(),
+        category: editBizCategory,
+        description: editBizDesc.trim() || null,
+        initial_capital: parsedCapital,
+      });
+      setEditBizOpen(false);
+      await loadAll();
+      triggerRefresh();
+      setBannerMessage(
+        `Usaha "${updated.name}" diperbarui. Modal awal: ${formatIDR(updated.initial_capital)} · Kas usaha: ${formatIDR(updated.cash_balance)}.`
+      );
+    } catch (err) {
+      setError(extractApiError(err));
+    } finally {
+      setSavingEditBiz(false);
+    }
+  };
+
   const handleDeleteProduct = async (prod: BusinessProduct) => {
     if (!selectedBusiness) return;
     try {
@@ -519,6 +571,12 @@ export function BusinessesPage() {
                 </option>
               ))}
             </select>
+          )}
+          {selectedBusiness && (
+            <Button variant="outline" onClick={openEditBusinessModal}>
+              <Settings2 className="w-4 h-4" />
+              Atur Usaha &amp; Modal
+            </Button>
           )}
           <Button onClick={() => setCreateBizOpen(true)}>
             <Plus className="w-4 h-4" />
@@ -1276,6 +1334,19 @@ export function BusinessesPage() {
                     </div>
                   </div>
 
+                  <div className="px-5 py-3 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-slate-600">
+                      Modal awal terdaftar:{' '}
+                      <span className="font-bold font-mono text-slate-900">
+                        {formatIDR(selectedBusiness.initial_capital)}
+                      </span>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={openEditBusinessModal}>
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Ubah / Reset Modal Awal
+                    </Button>
+                  </div>
+
                   {ledger.length === 0 ? (
                     <EmptyState
                       icon={<Wallet className="w-5 h-5" />}
@@ -1496,6 +1567,112 @@ export function BusinessesPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Modal: Atur Usaha & Modal Awal */}
+      {selectedBusiness && (
+        <Modal
+          open={editBizOpen}
+          onClose={() => setEditBizOpen(false)}
+          title="Atur Usaha & Modal Awal"
+          description="Perbarui nama, kategori, atau atur ulang modal awal usaha. Selisih modal otomatis menyesuaikan saldo kas usaha saat ini."
+        >
+          {(() => {
+            const parsedEditCap = Number(editBizCapital);
+            const isValidNum = editBizCapital.trim() !== '' && Number.isFinite(parsedEditCap) && parsedEditCap >= 0;
+            const prevCap = selectedBusiness.initial_capital || 0;
+            const delta = isValidNum ? parsedEditCap - prevCap : 0;
+            const projectedCash = selectedBusiness.cash_balance + delta;
+            const isInsufficientCash = isValidNum && projectedCash < 0;
+
+            return (
+              <form onSubmit={handleUpdateBusiness} className="space-y-4">
+                <Input
+                  label="Nama Usaha / Toko"
+                  placeholder="Misal: Warung Kopi Pratama"
+                  value={editBizName}
+                  onChange={(e) => setEditBizName(e.target.value)}
+                  required
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <Select
+                    label="Kategori Usaha"
+                    value={editBizCategory}
+                    onChange={(e) => setEditBizCategory(e.target.value)}
+                  >
+                    {BUSINESS_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    {!BUSINESS_CATEGORIES.includes(editBizCategory) && (
+                      <option value={editBizCategory}>{editBizCategory}</option>
+                    )}
+                  </Select>
+                  <Input
+                    label="Modal Awal Usaha (Rp)"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={editBizCapital}
+                    onChange={(e) => setEditBizCapital(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div
+                  className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                    isInsufficientCash
+                      ? 'bg-red-50 border-red-200 text-red-800'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span>Modal Awal Sebelumnya</span>
+                    <span className="font-mono font-semibold">{formatIDR(prevCap)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Selisih Penyesuaian Kas</span>
+                    <span
+                      className={`font-mono font-semibold ${
+                        delta > 0 ? 'text-emerald-700' : delta < 0 ? 'text-amber-700' : 'text-slate-600'
+                      }`}
+                    >
+                      {delta > 0 ? '+' : delta < 0 ? '-' : ''}
+                      {formatIDR(Math.abs(delta))}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1.5 border-t border-slate-200/80 font-semibold">
+                    <span>Estimasi Kas Usaha Baru</span>
+                    <span className="font-mono text-slate-900">{formatIDR(projectedCash)}</span>
+                  </div>
+                  {isInsufficientCash && (
+                    <p className="text-[11px] font-medium text-red-700 pt-1">
+                      Modal awal tidak bisa diturunkan lebih rendah dari kas usaha yang sudah terpakai/ditarik.
+                    </p>
+                  )}
+                </div>
+
+                <Input
+                  label="Deskripsi Singkat (Opsional)"
+                  placeholder="Catatan jenis produk atau lokasi usaha"
+                  value={editBizDesc}
+                  onChange={(e) => setEditBizDesc(e.target.value)}
+                />
+
+                <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+                  <Button type="button" variant="outline" onClick={() => setEditBizOpen(false)}>
+                    Batal
+                  </Button>
+                  <Button type="submit" disabled={savingEditBiz || !isValidNum || isInsufficientCash}>
+                    <Settings2 className="w-4 h-4" />
+                    {savingEditBiz ? 'Menyimpan...' : 'Simpan Perubahan'}
+                  </Button>
+                </div>
+              </form>
+            );
+          })()}
+        </Modal>
+      )}
 
       {/* Modal: Mutasi Keuangan Usaha (Biaya / Modal / Tarik Laba) */}
       <Modal

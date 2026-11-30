@@ -11,6 +11,7 @@ use App\Services\QrisService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
@@ -83,6 +84,7 @@ class BusinessController extends ApiController
             'name' => ['sometimes', 'string', 'min:2', 'max:150'],
             'category' => ['sometimes', 'string', 'max:80'],
             'description' => ['nullable', 'string', 'max:1000'],
+            'initial_capital' => ['sometimes', 'numeric', 'min:0'],
             'qris_merchant_name' => ['nullable', 'string', 'max:80'],
             'qris_static_payload' => ['nullable', 'string', 'max:1024'],
             'qris_image_url' => ['nullable', 'string', 'max:1000'],
@@ -114,13 +116,65 @@ class BusinessController extends ApiController
             $business->qris_image_token = null;
         }
 
-        $business->fill(collect($validated)->only([
-            'name', 'category', 'description', 'qris_merchant_name', 'qris_static_payload', 'is_active',
-        ])->all());
-        $business->save();
+        DB::transaction(function () use ($request, $business, $validated): void {
+            $locked = Business::query()->whereKey($business->id)->lockForUpdate()->firstOrFail();
+
+            if (array_key_exists('initial_capital', $validated)) {
+                $nextCapital = round((float) $validated['initial_capital'], 2);
+                $prevCapital = round((float) $locked->initial_capital, 2);
+                $delta = round($nextCapital - $prevCapital, 2);
+
+                if ($delta !== 0.0) {
+                    $nextCash = round((float) $locked->cash_balance + $delta, 2);
+                    if ($nextCash < 0) {
+                        abort(422, 'Modal awal tidak dapat diturunkan melebihi sisa kas usaha yang tersedia saat ini.');
+                    }
+                    $locked->initial_capital = $nextCapital;
+                    $locked->cash_balance = $nextCash;
+
+                    $entry = BusinessLedgerEntry::query()
+                        ->where('business_id', $locked->id)
+                        ->where('type', 'capital_in')
+                        ->where('category', 'Modal Awal')
+                        ->whereNull('linked_transaction_id')
+                        ->first();
+
+                    if ($entry) {
+                        if ($nextCapital === 0.0) {
+                            $entry->delete();
+                        } else {
+                            $entry->update([
+                                'amount' => $nextCapital,
+                                'notes' => 'Modal awal '.($validated['name'] ?? $locked->name).' (diatur ulang)',
+                            ]);
+                        }
+                    } elseif ($nextCapital > 0 && $prevCapital === 0.0) {
+                        BusinessLedgerEntry::query()->create([
+                            'business_id' => $locked->id,
+                            'user_id' => $request->user()->id,
+                            'type' => 'capital_in',
+                            'amount' => $nextCapital,
+                            'entry_date' => now()->toDateString(),
+                            'category' => 'Modal Awal',
+                            'notes' => 'Modal awal '.($validated['name'] ?? $locked->name),
+                        ]);
+                    }
+                }
+            }
+
+            $locked->fill(collect($validated)->only([
+                'name', 'category', 'description', 'qris_merchant_name', 'qris_static_payload', 'is_active',
+            ])->all());
+
+            $locked->qris_image_url = $business->qris_image_url;
+            $locked->qris_image_data = $business->qris_image_data;
+            $locked->qris_image_mime = $business->qris_image_mime;
+            $locked->qris_image_token = $business->qris_image_token;
+            $locked->save();
+        });
 
         return $this->success(
-            'Profil usaha & pengaturan QRIS berhasil diperbarui',
+            'Profil usaha & pengaturan modal berhasil diperbarui',
             $this->pos->serializeBusiness($business->fresh('user'), (int) now()->month, (int) now()->year)
         );
     }
@@ -449,6 +503,7 @@ class BusinessController extends ApiController
         $reference = '';
         $providerLabel = 'Webhook QRIS';
         $isPaidEvent = false;
+        $webhookAmount = null;
 
         if ($midtransKey !== '' && $request->filled('signature_key')) {
             $orderId = (string) $request->input('order_id', '');
@@ -460,6 +515,9 @@ class BusinessController extends ApiController
                 $reference = $orderId;
                 $providerLabel = 'Webhook Midtrans';
                 $isPaidEvent = in_array((string) $request->input('transaction_status', ''), ['settlement', 'capture'], true);
+                if (is_numeric($grossAmount)) {
+                    $webhookAmount = (float) $grossAmount;
+                }
             }
         } elseif ($xenditToken !== '' && $request->hasHeader('x-callback-token')) {
             if (hash_equals($xenditToken, (string) $request->header('x-callback-token'))) {
@@ -467,6 +525,10 @@ class BusinessController extends ApiController
                 $reference = (string) $request->input('external_id', '');
                 $providerLabel = 'Webhook Xendit';
                 $isPaidEvent = in_array(strtoupper((string) $request->input('status', '')), ['SUCCEEDED', 'COMPLETED', 'PAID'], true);
+                $rawAmount = $request->input('paid_amount') ?? $request->input('amount');
+                if (is_numeric($rawAmount)) {
+                    $webhookAmount = (float) $rawAmount;
+                }
             }
         } elseif ($customSecret !== '' && $request->hasHeader('x-qris-webhook-secret')) {
             if (hash_equals($customSecret, (string) $request->header('x-qris-webhook-secret'))) {
@@ -474,6 +536,10 @@ class BusinessController extends ApiController
                 $reference = (string) ($request->input('order_code') ?: $request->input('qris_reference', ''));
                 $providerLabel = 'Webhook QRIS';
                 $isPaidEvent = strtolower((string) $request->input('status', 'paid')) === 'paid';
+                $rawAmount = $request->input('amount') ?? $request->input('total_amount');
+                if (is_numeric($rawAmount)) {
+                    $webhookAmount = (float) $rawAmount;
+                }
             }
         }
 
@@ -491,6 +557,10 @@ class BusinessController extends ApiController
 
         if (! $order) {
             return $this->error('Referensi order QRIS tidak ditemukan.', 404);
+        }
+
+        if ($webhookAmount !== null && abs((float) $order->total_amount - $webhookAmount) > 0.01) {
+            return $this->error('Nominal pembayaran webhook tidak sesuai dengan total order.', 422);
         }
 
         $result = $this->pos->confirmPayment($order, $providerLabel);

@@ -110,8 +110,7 @@ function serializeUser(user: import('./server/types').UserRecord) {
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
-  const tokenFromQuery = typeof req.query.token === 'string' ? req.query.token : null;
-  const rawToken = header?.startsWith('Bearer ') ? header.slice(7).trim() : tokenFromQuery;
+  const rawToken = header?.startsWith('Bearer ') ? header.slice(7).trim() : null;
 
   const state = getDbState();
 
@@ -166,43 +165,93 @@ function parseFilters(query: Request['query']): DashboardFilters {
   return { month, year, space, member_id, account_id };
 }
 
+function escapeHtml(val: unknown): string {
+  return String(val ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function sanitizeSpreadsheetCell(val: string | number | null | undefined): string {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? String(val) : '0';
+  }
+  const str = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
 function buildCsvContent(rows: Array<Record<string, string | number | null | undefined>>, headers: string[]): string {
   const escapeCell = (val: string | number | null | undefined) => {
-    const str = String(val ?? '');
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    const str = sanitizeSpreadsheetCell(val);
+    if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
       return `"${str.replaceAll('"', '""')}"`;
     }
     return str;
   };
   const lines = [
-    headers.join(','),
+    headers.map((h) => escapeCell(h)).join(','),
     ...rows.map((r) => headers.map((h) => escapeCell(r[h])).join(',')),
   ];
   return `\uFEFF${lines.join('\r\n')}`;
 }
 
 function buildExcelHtml(title: string, rows: Array<Record<string, string | number | null | undefined>>, headers: string[]): string {
-  const th = headers.map((h) => `<th style="background:#0f172a;color:#fff;padding:6px 10px;border:1px solid #cbd5e1;">${h}</th>`).join('');
+  const th = headers
+    .map((h) => `<th style="background:#0f172a;color:#fff;padding:6px 10px;border:1px solid #cbd5e1;">${escapeHtml(h)}</th>`)
+    .join('');
   const tr = rows
     .map(
       (r) =>
         `<tr>${headers
-          .map((h) => `<td style="padding:6px 10px;border:1px solid #e2e8f0;">${String(r[h] ?? '')}</td>`)
+          .map((h) => `<td style="padding:6px 10px;border:1px solid #e2e8f0;">${escapeHtml(sanitizeSpreadsheetCell(r[h]))}</td>`)
           .join('')}</tr>`
     )
     .join('');
-  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${title}</title></head><body><h3>${title}</h3><table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table></body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${escapeHtml(title)}</title></head><body><h3>${escapeHtml(title)}</h3><table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table></body></html>`;
+}
+
+function getAllowedCorsOrigins(req: Request): Set<string> {
+  const allowed = new Set<string>(['http://localhost:3000', 'http://127.0.0.1:3000']);
+  const envOrigins = (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  for (const o of envOrigins) {
+    allowed.add(o.replace(/\/+$/, ''));
+  }
+  if (process.env.APP_URL && /^https?:\/\//i.test(process.env.APP_URL) && !process.env.APP_URL.includes('MY_APP_URL')) {
+    allowed.add(process.env.APP_URL.trim().replace(/\/+$/, ''));
+  }
+  const host = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+  if (host) {
+    allowed.add(`http://${host}`);
+    allowed.add(`https://${host}`);
+  }
+  return allowed;
 }
 
 async function bootstrapServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '10mb' }));
 
-  app.use('/api', (_req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Idempotency-Key');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    if (_req.method === 'OPTIONS') {
+  app.use('/api', (req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
+    if (origin) {
+      res.setHeader('Vary', 'Origin');
+      if (getAllowedCorsOrigins(req).has(origin)) {
+        res.header('Access-Control-Allow-Origin', origin);
+        res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Idempotency-Key');
+        res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      } else if (req.method === 'OPTIONS') {
+        return res.sendStatus(403);
+      }
+    }
+    if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
     }
     return next();
@@ -939,34 +988,51 @@ async function bootstrapServer() {
   // ---------------- ATTACHMENTS ----------------
   api.post('/attachments', requireAuth, (req: AuthedRequest, res) => {
     const { file_name, mime_type, content_base64 } = req.body ?? {};
-    if (!file_name || !content_base64) {
-      return sendError(res, 'Lampiran file tidak valid.', 422);
+    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+    const normalizedMime = String(mime_type || '').toLowerCase().trim();
+    if (!file_name || !content_base64 || !allowedMimes.includes(normalizedMime)) {
+      return sendError(res, 'Format lampiran harus JPG, PNG, WEBP, atau PDF.', 422);
     }
-    const attachment = mutateDb((state) => {
-      const id = nextId(state, 'attachments');
-      const uploadDir = path.resolve(process.cwd(), '.data', 'uploads');
-      if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-      const cleanName = String(file_name).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storedName = `${id}_${cleanName}`;
-      const base64Data = String(content_base64).includes(',')
-        ? String(content_base64).split(',')[1]
-        : String(content_base64);
-      const buffer = Buffer.from(base64Data, 'base64');
-      fs.writeFileSync(path.join(uploadDir, storedName), buffer);
 
-      const rec = {
-        id,
-        user_id: req.userId!,
-        file_name: cleanName,
-        mime_type: mime_type || 'application/octet-stream',
-        size_bytes: buffer.length,
-        url: `/api/v1/attachments/${id}`,
-        created_at: new Date().toISOString(),
-      };
-      state.attachments.push(rec);
-      return rec;
-    });
-    return sendSuccess(res, 'Bukti transaksi berhasil diunggah', attachment, 201);
+    const base64Data = String(content_base64).includes(',')
+      ? String(content_base64).split(',', 2)[1]
+      : String(content_base64);
+    const buffer = Buffer.from(base64Data, 'base64');
+    if (!buffer.length || buffer.length > 5 * 1024 * 1024) {
+      return sendError(res, 'Berkas lampiran tidak valid atau melebihi batas 5 MB.', 422);
+    }
+
+    try {
+      const attachment = mutateDb((state) => {
+        const id = nextId(state, 'attachments');
+        const uploadDir = path.resolve(process.cwd(), '.data', 'uploads');
+        if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+        const rawBaseName = path.basename(String(file_name)).replace(/[^a-zA-Z0-9._-]/g, '_') || 'lampiran';
+        const cleanName = rawBaseName.replace(/^\.+/, '') || 'lampiran';
+        const storedName = `${id}_${cleanName}`;
+        const targetPath = path.resolve(uploadDir, storedName);
+        if (!targetPath.startsWith(uploadDir + path.sep)) {
+          throw new DomainError('Nama file lampiran tidak valid.', 422);
+        }
+        fs.writeFileSync(targetPath, buffer);
+
+        const rec = {
+          id,
+          user_id: req.userId!,
+          file_name: cleanName,
+          mime_type: normalizedMime,
+          size_bytes: buffer.length,
+          url: `/api/v1/attachments/${id}`,
+          created_at: new Date().toISOString(),
+        };
+        state.attachments.push(rec);
+        return rec;
+      });
+      return sendSuccess(res, 'Bukti transaksi berhasil diunggah', attachment, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal mengunggah lampiran.', 500);
+    }
   });
 
   api.get('/attachments/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -981,9 +1047,14 @@ async function bootstrapServer() {
       }
     }
     const uploadDir = path.resolve(process.cwd(), '.data', 'uploads');
-    const filePath = path.join(uploadDir, `${att.id}_${att.file_name}`);
-    if (!fs.existsSync(filePath)) return sendError(res, 'File tidak ditemukan.', 404);
+    const filePath = path.resolve(uploadDir, `${att.id}_${path.basename(att.file_name)}`);
+    if (!filePath.startsWith(uploadDir + path.sep) || !fs.existsSync(filePath)) {
+      return sendError(res, 'File tidak ditemukan.', 404);
+    }
+    const safeDownloadName = path.basename(att.file_name).replace(/[^a-zA-Z0-9._-]/g, '_');
     res.setHeader('Content-Type', att.mime_type);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
     return res.sendFile(filePath);
   });
 
@@ -1043,6 +1114,7 @@ async function bootstrapServer() {
     }));
 
     const headers = ['Kode', 'Tanggal', 'Jenis', 'Kategori', 'AkunAsal', 'AkunTujuan', 'Nominal', 'Ruang', 'Pencatat', 'Catatan'];
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     if (format === 'excel') {
       res.setHeader('Content-Type', 'application/vnd.ms-excel; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="transaksi-family-finance.xls"');
@@ -1214,26 +1286,38 @@ async function bootstrapServer() {
     if (!name || !target_amount || Number(target_amount) <= 0) {
       return sendError(res, 'Validasi gagal', 422, { name: ['Nama target dan nominal wajib valid.'] });
     }
-    const goal = mutateDb((state) => {
-      const id = nextId(state, 'savings_goals');
-      const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
-      state.savings_goals.push({
-        id,
-        user_id: req.userId!,
-        family_id: famId,
-        account_id: account_id ? Number(account_id) : null,
-        name: String(name).trim(),
-        target_amount: Number(target_amount),
-        current_amount: 0,
-        start_date: start_date || getNowTodayISO(),
-        target_date: target_date || getNowFutureDateISO(365),
-        space: (space || 'keluarga') as SpaceType,
-        status: 'active',
-        created_at: new Date().toISOString(),
+    try {
+      const goal = mutateDb((state) => {
+        const linkedAccId = parseOptionalId(account_id);
+        if (linkedAccId) {
+          const acc = state.accounts.find((a) => a.id === linkedAccId && !a.deleted_at);
+          if (!acc || !canViewRecord(state, req.userId!, acc)) {
+            throw new DomainError('Akun tabungan tidak valid atau tidak dapat diakses.', 403);
+          }
+        }
+        const id = nextId(state, 'savings_goals');
+        const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
+        state.savings_goals.push({
+          id,
+          user_id: req.userId!,
+          family_id: famId,
+          account_id: linkedAccId,
+          name: String(name).trim(),
+          target_amount: Number(target_amount),
+          current_amount: 0,
+          start_date: start_date || getNowTodayISO(),
+          target_date: target_date || getNowFutureDateISO(365),
+          space: (space || 'keluarga') as SpaceType,
+          status: 'active',
+          created_at: new Date().toISOString(),
+        });
+        return hydrateSavingsGoal(state, id);
       });
-      return hydrateSavingsGoal(state, id);
-    });
-    return sendSuccess(res, 'Target tabungan berhasil dibuat', goal, 201);
+      return sendSuccess(res, 'Target tabungan berhasil dibuat', goal, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal membuat target tabungan.', 500);
+    }
   });
 
   api.post('/savings-goals/:id/contributions', requireAuth, (req: AuthedRequest, res) => {
@@ -1276,23 +1360,35 @@ async function bootstrapServer() {
     if (!name || !target_amount || Number(target_amount) <= 0) {
       return sendError(res, 'Validasi gagal', 422, { target_amount: ['Target dana darurat wajib diisi.'] });
     }
-    const fund = mutateDb((state) => {
-      const id = nextId(state, 'emergency_funds');
-      const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
-      state.emergency_funds.push({
-        id,
-        user_id: req.userId!,
-        family_id: famId,
-        name: String(name).trim(),
-        target_amount: Number(target_amount),
-        current_amount: 0,
-        space: (space || 'keluarga') as SpaceType,
-        account_ids: Array.isArray(account_ids) ? account_ids.map(Number) : [],
-        created_at: new Date().toISOString(),
+    try {
+      const fund = mutateDb((state) => {
+        const requestedIds = Array.isArray(account_ids) ? account_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+        for (const accId of requestedIds) {
+          const acc = state.accounts.find((a) => a.id === accId && !a.deleted_at);
+          if (!acc || !canViewRecord(state, req.userId!, acc)) {
+            throw new DomainError('Salah satu akun dana darurat tidak valid atau tidak dapat diakses.', 403);
+          }
+        }
+        const id = nextId(state, 'emergency_funds');
+        const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
+        state.emergency_funds.push({
+          id,
+          user_id: req.userId!,
+          family_id: famId,
+          name: String(name).trim(),
+          target_amount: Number(target_amount),
+          current_amount: 0,
+          space: (space || 'keluarga') as SpaceType,
+          account_ids: requestedIds,
+          created_at: new Date().toISOString(),
+        });
+        return hydrateEmergencyFund(state, id);
       });
-      return hydrateEmergencyFund(state, id);
-    });
-    return sendSuccess(res, 'Dana darurat berhasil dibuat', fund, 201);
+      return sendSuccess(res, 'Dana darurat berhasil dibuat', fund, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal membuat dana darurat.', 500);
+    }
   });
 
   api.put('/emergency-funds/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -1303,9 +1399,18 @@ async function bootstrapServer() {
         const f = state.emergency_funds.find((item) => item.id === id);
         if (!f) throw new DomainError('Dana darurat tidak ditemukan.', 404);
         if (!canWriteRecord(state, req.userId!, f)) throw new DomainError('Akses ditolak.', 403);
+        if (Array.isArray(account_ids)) {
+          const requestedIds = account_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+          for (const accId of requestedIds) {
+            const acc = state.accounts.find((a) => a.id === accId && !a.deleted_at);
+            if (!acc || !canViewRecord(state, req.userId!, acc)) {
+              throw new DomainError('Salah satu akun dana darurat tidak valid atau tidak dapat diakses.', 403);
+            }
+          }
+          f.account_ids = requestedIds;
+        }
         if (name) f.name = String(name).trim();
         if (target_amount !== undefined && Number(target_amount) > 0) f.target_amount = Number(target_amount);
-        if (Array.isArray(account_ids)) f.account_ids = account_ids.map(Number);
         return hydrateEmergencyFund(state, id);
       });
       return sendSuccess(res, 'Target dana darurat berhasil diperbarui', fund);
@@ -1581,27 +1686,39 @@ async function bootstrapServer() {
     if (!name || !amount || Number(amount) <= 0 || !due_date) {
       return sendError(res, 'Validasi gagal', 422, { name: ['Nama, nominal, dan tanggal jatuh tempo wajib diisi.'] });
     }
-    const bill = mutateDb((state) => {
-      const id = nextId(state, 'bills');
-      const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
-      state.bills.push({
-        id,
-        user_id: req.userId!,
-        family_id: famId,
-        category_id: category_id ? Number(category_id) : 11,
-        account_id: account_id ? Number(account_id) : null,
-        name: String(name).trim(),
-        amount: Number(amount),
-        due_date,
-        frequency: frequency || 'monthly',
-        space: (space || 'keluarga') as SpaceType,
-        status: 'unpaid',
-        reminder_days_before: Number(reminder_days_before) || 3,
-        created_at: new Date().toISOString(),
+    try {
+      const bill = mutateDb((state) => {
+        const linkedAccId = parseOptionalId(account_id);
+        if (linkedAccId) {
+          const acc = state.accounts.find((a) => a.id === linkedAccId && !a.deleted_at);
+          if (!acc || !canViewRecord(state, req.userId!, acc)) {
+            throw new DomainError('Akun tagihan tidak valid atau tidak dapat diakses.', 403);
+          }
+        }
+        const id = nextId(state, 'bills');
+        const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
+        state.bills.push({
+          id,
+          user_id: req.userId!,
+          family_id: famId,
+          category_id: category_id ? Number(category_id) : 11,
+          account_id: linkedAccId,
+          name: String(name).trim(),
+          amount: Number(amount),
+          due_date,
+          frequency: frequency || 'monthly',
+          space: (space || 'keluarga') as SpaceType,
+          status: 'unpaid',
+          reminder_days_before: Number(reminder_days_before) || 3,
+          created_at: new Date().toISOString(),
+        });
+        return hydrateBill(state, id);
       });
-      return hydrateBill(state, id);
-    });
-    return sendSuccess(res, 'Tagihan berhasil ditambahkan', bill, 201);
+      return sendSuccess(res, 'Tagihan berhasil ditambahkan', bill, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal menambahkan tagihan.', 500);
+    }
   });
 
   api.put('/bills/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -1612,12 +1729,21 @@ async function bootstrapServer() {
         if (!bill) throw new DomainError('Tagihan tidak ditemukan.', 404);
         if (!canWriteRecord(state, req.userId!, bill)) throw new DomainError('Akses ditolak.', 403);
         const { name, amount, due_date, frequency, status, account_id } = req.body ?? {};
+        if (account_id !== undefined) {
+          const linkedAccId = parseOptionalId(account_id);
+          if (linkedAccId) {
+            const acc = state.accounts.find((a) => a.id === linkedAccId && !a.deleted_at);
+            if (!acc || !canViewRecord(state, req.userId!, acc)) {
+              throw new DomainError('Akun tagihan tidak valid atau tidak dapat diakses.', 403);
+            }
+          }
+          bill.account_id = linkedAccId;
+        }
         if (name) bill.name = String(name).trim();
         if (amount !== undefined) bill.amount = Number(amount);
         if (due_date) bill.due_date = due_date;
         if (frequency) bill.frequency = frequency;
         if (status) bill.status = status;
-        if (account_id !== undefined) bill.account_id = account_id ? Number(account_id) : null;
         return hydrateBill(state, id);
       });
       return sendSuccess(res, 'Tagihan berhasil diperbarui', updated);
@@ -1842,6 +1968,7 @@ async function bootstrapServer() {
     let reference = '';
     let providerLabel = 'Webhook QRIS';
     let isPaidEvent = false;
+    let webhookAmount: number | null = null;
 
     const safeEquals = (a: string, b: string) => {
       const ba = Buffer.from(a);
@@ -1863,6 +1990,8 @@ async function bootstrapServer() {
         providerLabel = 'Webhook Midtrans';
         const txStatus = String(payload.transaction_status ?? '');
         isPaidEvent = txStatus === 'settlement' || txStatus === 'capture';
+        const parsedGross = Number(grossAmount);
+        if (Number.isFinite(parsedGross)) webhookAmount = parsedGross;
       }
     } else if (xenditToken && typeof req.headers['x-callback-token'] === 'string') {
       if (safeEquals(xenditToken, req.headers['x-callback-token'])) {
@@ -1870,6 +1999,10 @@ async function bootstrapServer() {
         reference = String(payload.external_id ?? '');
         providerLabel = 'Webhook Xendit';
         isPaidEvent = ['SUCCEEDED', 'COMPLETED', 'PAID'].includes(String(payload.status ?? '').toUpperCase());
+        if (payload.amount !== undefined || payload.paid_amount !== undefined) {
+          const parsedAmt = Number(payload.paid_amount ?? payload.amount);
+          if (Number.isFinite(parsedAmt)) webhookAmount = parsedAmt;
+        }
       }
     } else if (customSecret && typeof req.headers['x-qris-webhook-secret'] === 'string') {
       if (safeEquals(customSecret, req.headers['x-qris-webhook-secret'])) {
@@ -1877,6 +2010,10 @@ async function bootstrapServer() {
         reference = String(payload.order_code ?? payload.qris_reference ?? '');
         providerLabel = 'Webhook QRIS';
         isPaidEvent = String(payload.status ?? 'paid').toLowerCase() === 'paid';
+        if (payload.amount !== undefined || payload.total_amount !== undefined) {
+          const parsedAmt = Number(payload.amount ?? payload.total_amount);
+          if (Number.isFinite(parsedAmt)) webhookAmount = parsedAmt;
+        }
       }
     }
 
@@ -1888,11 +2025,13 @@ async function bootstrapServer() {
     }
 
     try {
-      const result = mutateDb((state) => confirmPosOrderByReference(state, reference, providerLabel));
+      const result = mutateDb((state) =>
+        confirmPosOrderByReference(state, reference, providerLabel, webhookAmount)
+      );
       return sendSuccess(res, 'Pembayaran QRIS terkonfirmasi via webhook', result);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal memproses webhook QRIS.', 500);
     }
   });
 
@@ -1928,7 +2067,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Usaha baru berhasil ditambahkan', business, 201);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal menambahkan usaha.', 500);
     }
   });
 
@@ -1943,7 +2082,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Detail usaha berhasil dimuat', biz);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal memuat detail usaha.', 500);
     }
   });
 
@@ -1951,12 +2090,40 @@ async function bootstrapServer() {
     const body = req.body ?? {};
     try {
       const business = mutateDb((state) =>
-        updateBusiness(state, req.userId!, Number(req.params.id), body)
+        updateBusiness(state, req.userId!, Number(req.params.id), {
+          name: typeof body.name === 'string' ? body.name : undefined,
+          category: typeof body.category === 'string' ? body.category : undefined,
+          description: body.description === null || typeof body.description === 'string' ? body.description : undefined,
+          initial_capital:
+            body.initial_capital !== undefined ? parseFlexibleNumber(body.initial_capital) : undefined,
+          qris_merchant_name:
+            body.qris_merchant_name === null || typeof body.qris_merchant_name === 'string'
+              ? body.qris_merchant_name
+              : undefined,
+          qris_static_payload:
+            body.qris_static_payload === null || typeof body.qris_static_payload === 'string'
+              ? body.qris_static_payload
+              : undefined,
+          qris_image_url:
+            body.qris_image_url === null || typeof body.qris_image_url === 'string'
+              ? body.qris_image_url
+              : undefined,
+          qris_image_base64:
+            body.qris_image_base64 === null || typeof body.qris_image_base64 === 'string'
+              ? body.qris_image_base64
+              : undefined,
+          qris_image_mime:
+            body.qris_image_mime === null || typeof body.qris_image_mime === 'string'
+              ? body.qris_image_mime
+              : undefined,
+          clear_qris_image: typeof body.clear_qris_image === 'boolean' ? body.clear_qris_image : undefined,
+          is_active: typeof body.is_active === 'boolean' ? body.is_active : undefined,
+        })
       );
-      return sendSuccess(res, 'Profil usaha & pengaturan QRIS berhasil diperbarui', business);
+      return sendSuccess(res, 'Profil usaha & pengaturan modal berhasil diperbarui', business);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal memperbarui usaha.', 500);
     }
   });
 
@@ -1970,7 +2137,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Usaha berhasil dinonaktifkan', null);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal menonaktifkan usaha.', 500);
     }
   });
 
@@ -1985,7 +2152,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Daftar produk POS berhasil dimuat', products);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal memuat daftar produk.', 500);
     }
   });
 
@@ -2010,7 +2177,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Produk POS berhasil ditambahkan', product, 201);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal menambahkan produk.', 500);
     }
   });
 
@@ -2019,17 +2186,30 @@ async function bootstrapServer() {
     try {
       const product = mutateDb((state) =>
         updateBusinessProduct(state, req.userId!, Number(req.params.id), Number(req.params.productId), {
-          ...body,
+          name: typeof body.name === 'string' ? body.name : undefined,
+          sku: body.sku === null || typeof body.sku === 'string' ? body.sku : undefined,
+          category: typeof body.category === 'string' ? body.category : undefined,
           selling_price:
             body.selling_price !== undefined ? parseFlexibleNumber(body.selling_price) : undefined,
           cost_price:
             body.cost_price !== undefined ? parseFlexibleNumber(body.cost_price) : undefined,
+          stock: body.stock !== undefined ? Number(body.stock) : undefined,
+          low_stock_threshold:
+            body.low_stock_threshold !== undefined ? Number(body.low_stock_threshold) : undefined,
+          track_stock: typeof body.track_stock === 'boolean' ? body.track_stock : undefined,
+          image_url: body.image_url === null || typeof body.image_url === 'string' ? body.image_url : undefined,
+          image_base64:
+            body.image_base64 === null || typeof body.image_base64 === 'string' ? body.image_base64 : undefined,
+          image_mime:
+            body.image_mime === null || typeof body.image_mime === 'string' ? body.image_mime : undefined,
+          clear_image: typeof body.clear_image === 'boolean' ? body.clear_image : undefined,
+          is_active: typeof body.is_active === 'boolean' ? body.is_active : undefined,
         })
       );
       return sendSuccess(res, 'Produk POS berhasil diperbarui', product);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal memperbarui produk.', 500);
     }
   });
 
@@ -2041,7 +2221,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Produk POS berhasil dihapus', null);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal menghapus produk.', 500);
     }
   });
 
@@ -2059,7 +2239,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Riwayat order POS berhasil dimuat', orders);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal memuat riwayat order POS.', 500);
     }
   });
 
@@ -2091,7 +2271,7 @@ async function bootstrapServer() {
       );
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal membuat order POS.', 500);
     }
   });
 
@@ -2106,7 +2286,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Detail order POS berhasil dimuat', order);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal memuat detail order POS.', 500);
     }
   });
 
@@ -2134,7 +2314,7 @@ async function bootstrapServer() {
       );
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal mengonfirmasi pembayaran.', 500);
     }
   });
 
@@ -2146,7 +2326,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Order POS dibatalkan.', order);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal membatalkan order POS.', 500);
     }
   });
 
@@ -2161,7 +2341,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Buku kas usaha berhasil dimuat', entries);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal memuat buku kas usaha.', 500);
     }
   });
 
@@ -2181,7 +2361,7 @@ async function bootstrapServer() {
       return sendSuccess(res, 'Catatan kas usaha berhasil disimpan', result, 201);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      throw err;
+      return sendError(res, 'Gagal menyimpan catatan kas usaha.', 500);
     }
   });
 

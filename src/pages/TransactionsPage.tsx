@@ -105,17 +105,19 @@ export function TransactionsPage() {
     }
   };
 
-  const handleExport = (format: 'csv' | 'excel') => {
-    const url = transactionsApi.getExportUrl(format, {
-      type: typeFilter,
-      search: search || undefined,
-    });
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = format === 'excel' ? 'transaksi.xls' : 'transaksi.csv';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  const handleExport = async (format: 'csv' | 'excel') => {
+    try {
+      await transactionsApi.downloadExport(
+        format,
+        {
+          type: typeFilter,
+          search: search || undefined,
+        },
+        format === 'excel' ? 'transaksi.xls' : 'transaksi.csv'
+      );
+    } catch (err) {
+      setError(extractApiError(err));
+    }
   };
 
   return (
@@ -479,14 +481,19 @@ export function TransactionsPage() {
             {detailTx.attachment && (
               <div className="pt-3 border-t border-slate-100">
                 <p className="text-xs text-slate-500 mb-2">Lampiran Bukti Transaksi</p>
-                <a
-                  href={detailTx.attachment.url}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await transactionsApi.downloadAttachment(detailTx.attachment!);
+                    } catch (err) {
+                      setError(extractApiError(err));
+                    }
+                  }}
                   className="text-xs font-medium text-emerald-700 hover:underline"
                 >
                   Unduh / Lihat {detailTx.attachment.file_name}
-                </a>
+                </button>
               </div>
             )}
           </div>

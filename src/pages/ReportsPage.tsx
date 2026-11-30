@@ -83,18 +83,20 @@ export function ReportsPage() {
     loadReports();
   }, [loadReports, dataVersion]);
 
-  const handleExport = (format: 'csv' | 'excel') => {
-    const url = transactionsApi.getExportUrl(format, {
-      month: tab === 'yearly' || tab === 'multiyear' ? undefined : filters.month,
-      year: tab === 'multiyear' ? undefined : filters.year,
-      space: filters.space,
-    });
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `laporan-family-finance.${format === 'excel' ? 'xls' : 'csv'}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const handleExport = async (format: 'csv' | 'excel') => {
+    try {
+      await transactionsApi.downloadExport(
+        format,
+        {
+          month: tab === 'yearly' || tab === 'multiyear' ? undefined : filters.month,
+          year: tab === 'multiyear' ? undefined : filters.year,
+          space: filters.space,
+        },
+        `laporan-family-finance.${format === 'excel' ? 'xls' : 'csv'}`
+      );
+    } catch (err) {
+      setError(extractApiError(err));
+    }
   };
 
   const filteredReportTxs = (monthlyData?.transactions ?? []).filter((t) => {

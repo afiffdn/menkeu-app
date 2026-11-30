@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Requests\Api\V1\StoreSavingsGoalRequest;
+use App\Models\Account;
 use App\Models\SavingsGoal;
 use App\Policies\FinancialRecordPolicy;
 use App\Services\ReportService;
@@ -32,8 +33,16 @@ class SavingsGoalController extends ApiController
             return $this->error('Role Viewer tidak diizinkan membuat target tabungan.', 403);
         }
 
+        $validated = $request->validated();
+        if (! empty($validated['account_id'])) {
+            $account = Account::query()->find($validated['account_id']);
+            if (! $account || ! $this->policy->view($request->user(), $account)) {
+                return $this->error('Anda tidak memiliki akses ke akun tersebut.', 403);
+            }
+        }
+
         $goal = SavingsGoal::query()->create([
-            ...$request->validated(),
+            ...$validated,
             'user_id' => $request->user()->id,
             'family_id' => $familyId,
             'current_amount' => 0,

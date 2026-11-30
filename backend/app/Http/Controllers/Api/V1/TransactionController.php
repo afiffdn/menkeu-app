@@ -17,6 +17,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Laravel\Sanctum\PersonalAccessToken;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -112,7 +113,7 @@ class TransactionController extends ApiController
 
         $validated = $request->validate([
             'file_name' => ['required', 'string', 'max:255'],
-            'mime_type' => ['required', 'string', 'max:100'],
+            'mime_type' => ['required', 'string', Rule::in(['image/jpeg', 'image/png', 'image/webp', 'application/pdf'])],
             'content_base64' => ['required', 'string'],
         ]);
 
@@ -121,17 +122,18 @@ class TransactionController extends ApiController
             $rawContent = explode(',', $rawContent, 2)[1];
         }
         $binary = base64_decode($rawContent, true);
-        if ($binary === false || strlen($binary) > 5 * 1024 * 1024) {
+        if ($binary === false || strlen($binary) === 0 || strlen($binary) > 5 * 1024 * 1024) {
             return $this->error('Berkas lampiran tidak valid atau melebihi batas 5MB.', 422);
         }
 
-        $safeName = Str::uuid()->toString().'-'.preg_replace('/[^A-Za-z0-9._-]/', '_', $validated['file_name']);
+        $cleanOriginalName = basename(str_replace(["\r", "\n", "\0", '\\'], '', $validated['file_name'])) ?: 'lampiran';
+        $safeName = Str::uuid()->toString().'-'.preg_replace('/[^A-Za-z0-9._-]/', '_', $cleanOriginalName);
         $diskPath = 'attachments/'.$safeName;
         Storage::disk('local')->put($diskPath, $binary);
 
         $attachment = Attachment::query()->create([
             'user_id' => $request->user()->id,
-            'file_name' => $validated['file_name'],
+            'file_name' => $cleanOriginalName,
             'disk_path' => $diskPath,
             'mime_type' => $validated['mime_type'],
             'size_bytes' => strlen($binary),
@@ -158,8 +160,11 @@ class TransactionController extends ApiController
             return $this->error('File lampiran tidak ditemukan.', 404);
         }
 
-        return Storage::disk('local')->download($attachment->disk_path, $attachment->file_name, [
+        $safeDownloadName = basename(str_replace(["\r", "\n", "\0", '\\'], '', $attachment->file_name)) ?: 'lampiran';
+
+        return Storage::disk('local')->download($attachment->disk_path, $safeDownloadName, [
             'Content-Type' => $attachment->mime_type,
+            'X-Content-Type-Options' => 'nosniff',
         ]);
     }
 
@@ -186,9 +191,9 @@ class TransactionController extends ApiController
                 $tx->space,
                 number_format((float) $tx->amount, 0, ',', ''),
                 $tx->user?->name ?? '',
-                str_replace(["\r", "\n", '"'], ' ', $tx->notes ?? ''),
+                $tx->notes ?? '',
             ];
-            $csvLines[] = implode(',', array_map(fn ($v) => '"'.$v.'"', $fields));
+            $csvLines[] = implode(',', array_map(fn ($v) => '"'.$this->sanitizeCsvCell((string) $v).'"', $fields));
         }
 
         $content = "\xEF\xBB\xBF".implode("\n", $csvLines);
@@ -198,6 +203,7 @@ class TransactionController extends ApiController
         return response($content, 200, [
             'Content-Type' => $mime,
             'Content-Disposition' => "attachment; filename=\"transaksi-family-finance.{$ext}\"",
+            'X-Content-Type-Options' => 'nosniff',
         ]);
     }
 
@@ -226,13 +232,23 @@ class TransactionController extends ApiController
             ->latest('id');
     }
 
+    private function sanitizeCsvCell(string $value): string
+    {
+        $cleaned = str_replace(["\r", "\n", '"'], ' ', $value);
+        if ($cleaned !== '' && preg_match('/^[=+\-@\t]/', $cleaned) === 1) {
+            return "'".$cleaned;
+        }
+
+        return $cleaned;
+    }
+
     private function resolveRequestUser(Request $request): ?User
     {
         if ($request->user()) {
             return $request->user();
         }
 
-        $token = $request->bearerToken() ?: $request->query('token');
+        $token = $request->bearerToken();
         if (! $token) {
             return null;
         }

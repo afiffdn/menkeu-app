@@ -201,6 +201,7 @@ test('POS QRIS order stays pending until confirmed, isolates cashflow from house
     createBusinessLedgerEntry,
     createBusinessProduct,
     createPosOrder,
+    updateBusiness,
   } = await import('./business');
 
   const state = createDemoSeedState();
@@ -270,10 +271,135 @@ test('POS QRIS order stays pending until confirmed, isolates cashflow from house
   assert.equal(state.businesses.find((b) => b.id === biz.id)!.cash_balance, 1600000);
   assert.equal(summaryAfterTransfer.total_wealth, summaryAfter.total_wealth);
 
+  // Resetting initial capital adjusts cash balance cleanly and rejects invalid negative cash
+  const updatedBiz = updateBusiness(state, 1, biz.id, { initial_capital: 2500000 });
+  assert.equal(updatedBiz.initial_capital, 2500000);
+  assert.equal(updatedBiz.cash_balance, 2100000);
+  assert.throws(
+    () => updateBusiness(state, 1, biz.id, { initial_capital: 100000 }),
+    (err: unknown) => err instanceof DomainError && err.status === 422
+  );
+
   // Ownership isolation: user 2 cannot access user 1's business
   assert.throws(
     () => createBusinessProduct(state, 2, biz.id, { name: 'Ilegal', selling_price: 1000 }),
     (err: unknown) => err instanceof DomainError && err.status === 403
   );
 });
+
+test('Security guards reject foreign attachments, unauthorized savings source accounts, and mismatched QRIS webhook amounts', async () => {
+  const { addSavingsContribution, createTransaction } = await import('./ledger');
+  const { confirmPosOrderByReference, createBusiness, createBusinessProduct, createPosOrder } = await import('./business');
+
+  const state = createDemoSeedState();
+  recalculateAllAccountBalances(state);
+
+  // Create an isolated outsider user (not a member of family 1)
+  const outsiderId = state.users.length + 10;
+  state.users.push({
+    id: outsiderId,
+    name: 'Outsider',
+    email: 'outsider@example.com',
+    password_hash: 'hash',
+    avatar_url: null,
+    currency: 'IDR',
+    created_at: '2026-11-18T00:00:00.000Z',
+  });
+
+  // 1) Cross-user attachment_id linking must be rejected (403)
+  state.attachments.push({
+    id: 999,
+    user_id: outsiderId,
+    file_name: 'rahasia.png',
+    mime_type: 'image/png',
+    size_bytes: 128,
+    url: '/api/v1/attachments/999',
+    created_at: '2026-11-18T00:00:00.000Z',
+  });
+  const expenseCatId = state.categories.find((c) => c.type === 'expense')!.id;
+  assert.throws(
+    () =>
+      createTransaction(state, 1, {
+        type: 'expense',
+        category_id: expenseCatId,
+        account_id: 1,
+        amount: 10000,
+        space: 'pribadi',
+        transaction_date: '2026-11-18',
+        attachment_id: 999,
+      }),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
+
+  // 2) Foreign source_account_id on an unlinked savings goal must be rejected (403)
+  const outsiderFamilyId = 99;
+  state.families.push({
+    id: outsiderFamilyId,
+    name: 'Keluarga Luar',
+    owner_id: outsiderId,
+    description: null,
+    created_at: '2026-11-18T00:00:00.000Z',
+  });
+  state.accounts.push({
+    id: 999,
+    family_id: outsiderFamilyId,
+    user_id: outsiderId,
+    name: 'Rekening Outsider',
+    type: 'bank',
+    space: 'pribadi',
+    currency: 'IDR',
+    initial_balance: 5000000,
+    current_balance: 5000000,
+    description: null,
+    is_active: true,
+    deleted_at: null,
+    created_at: '2026-11-18T00:00:00.000Z',
+    updated_at: '2026-11-18T00:00:00.000Z',
+  });
+  state.savings_goals.push({
+    id: 999,
+    family_id: 1,
+    user_id: 1,
+    account_id: null,
+    name: 'Target Tanpa Akun',
+    target_amount: 1000000,
+    current_amount: 0,
+    start_date: '2026-11-01',
+    target_date: '2027-01-01',
+    space: 'keluarga',
+    status: 'active',
+    created_at: '2026-11-18T00:00:00.000Z',
+  });
+  assert.throws(
+    () =>
+      addSavingsContribution(state, 1, 999, {
+        source_account_id: 999,
+        amount: 250000,
+        contribution_date: '2026-11-18',
+      }),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
+
+  // 3) QRIS webhook payment with tampered amount must be rejected (422)
+  const biz = createBusiness(state, 1, {
+    name: 'Kios Uji Keamanan',
+    initial_capital: 500000,
+  });
+  const product = createBusinessProduct(state, 1, biz.id, {
+    name: 'Es Teh',
+    selling_price: 10000,
+    stock: 10,
+  });
+  const { order } = createPosOrder(state, 1, biz.id, {
+    items: [{ product_id: product.id, quantity: 3 }],
+    payment_method: 'qris',
+  });
+  assert.throws(
+    () => confirmPosOrderByReference(state, order.order_code, 'Webhook QRIS', 1000),
+    (err: unknown) => err instanceof DomainError && err.status === 422
+  );
+  const validConfirm = confirmPosOrderByReference(state, order.order_code, 'Webhook QRIS', 30000);
+  assert.equal(validConfirm.order.payment_status, 'paid');
+});
+
 

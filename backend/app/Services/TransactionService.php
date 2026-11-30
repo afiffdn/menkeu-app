@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Account;
+use App\Models\Attachment;
 use App\Models\Category;
 use App\Models\Transaction;
 use App\Models\User;
@@ -43,6 +44,17 @@ class TransactionService
 
             if (! $this->policy->canCreateInFamily($user, $account->family_id)) {
                 throw new AccessDeniedHttpException('Role Viewer hanya memiliki akses lihat dan tidak dapat mencatat transaksi.');
+            }
+
+            $attachmentId = $data['attachment_id'] ?? null;
+            if ($attachmentId !== null) {
+                $ownsAttachment = Attachment::query()
+                    ->whereKey($attachmentId)
+                    ->where('user_id', $user->id)
+                    ->exists();
+                if (! $ownsAttachment) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki izin menggunakan lampiran ini.');
+                }
             }
 
             $type = $data['type'];
@@ -91,7 +103,7 @@ class TransactionService
                 'transaction_date' => $data['transaction_date'],
                 'notes' => $data['notes'] ?? null,
                 'idempotency_key' => $idemKey,
-                'attachment_id' => $data['attachment_id'] ?? null,
+                'attachment_id' => $attachmentId,
                 'is_asset_allocation' => (bool) ($data['is_asset_allocation'] ?? ($type === 'transfer')),
             ]);
 
@@ -113,14 +125,61 @@ class TransactionService
             throw new AccessDeniedHttpException('Anda tidak memiliki izin mengubah transaksi ini.');
         }
 
-        return DB::transaction(function () use ($transaction, $data) {
+        return DB::transaction(function () use ($user, $transaction, $data) {
             $oldAccountId = $transaction->account_id;
             $oldToAccountId = $transaction->to_account_id;
 
+            $newAccountId = (int) ($data['account_id'] ?? $transaction->account_id);
+            $newAccount = Account::query()->whereKey($newAccountId)->lockForUpdate()->firstOrFail();
+            if (! $this->policy->view($user, $newAccount) || ($newAccountId !== (int) $oldAccountId && ! $newAccount->is_active)) {
+                throw new AccessDeniedHttpException('Anda tidak memiliki akses ke akun asal ini atau akun tidak aktif.');
+            }
+            if (! $this->policy->canCreateInFamily($user, $newAccount->family_id)) {
+                throw new AccessDeniedHttpException('Anda tidak memiliki izin mencatat pada keluarga akun ini.');
+            }
+
+            $newType = (string) ($data['type'] ?? $transaction->type);
+            $newToAccountId = $newType === 'transfer'
+                ? ($data['to_account_id'] ?? $transaction->to_account_id)
+                : null;
+
+            if ($newType === 'transfer') {
+                if (empty($newToAccountId) || (int) $newToAccountId === $newAccountId) {
+                    throw ValidationException::withMessages([
+                        'to_account_id' => ['Akun tujuan harus berbeda dari akun asal.'],
+                    ]);
+                }
+                $newToAccount = Account::query()->whereKey((int) $newToAccountId)->lockForUpdate()->firstOrFail();
+                if (! $this->policy->view($user, $newToAccount) || ((int) $newToAccountId !== (int) $oldToAccountId && ! $newToAccount->is_active)) {
+                    throw new AccessDeniedHttpException('Akun tujuan tidak valid atau tidak aktif.');
+                }
+            } else {
+                $newCategoryId = $data['category_id'] ?? $transaction->category_id;
+                $category = Category::query()->find($newCategoryId);
+                if (! $category || $category->type !== $newType) {
+                    throw ValidationException::withMessages([
+                        'category_id' => ['Kategori tidak sesuai dengan jenis transaksi.'],
+                    ]);
+                }
+            }
+
+            if (array_key_exists('attachment_id', $data) && $data['attachment_id'] !== null && (int) $data['attachment_id'] !== (int) $transaction->attachment_id) {
+                $ownsAttachment = Attachment::query()
+                    ->whereKey($data['attachment_id'])
+                    ->where('user_id', $user->id)
+                    ->exists();
+                if (! $ownsAttachment) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki izin menggunakan lampiran ini.');
+                }
+            }
+
             $transaction->fill($data);
+            $transaction->family_id = $newAccount->family_id;
             if ($transaction->type === 'transfer') {
                 $transaction->category_id = null;
                 $transaction->is_asset_allocation = true;
+            } else {
+                $transaction->to_account_id = null;
             }
             $transaction->save();
 

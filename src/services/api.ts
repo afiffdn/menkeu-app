@@ -229,6 +229,17 @@ export const categoriesApi = {
   },
 };
 
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
 export const transactionsApi = {
   async list(params: Record<string, string | number | undefined>) {
     const res = await apiClient.get<ApiSuccessResponse<Transaction[]> & { meta: PaginationMeta }>('/transactions', {
@@ -274,15 +285,29 @@ export const transactionsApi = {
     });
     return res.data.data;
   },
-  getExportUrl(format: 'csv' | 'excel', params: Record<string, string | number | undefined>): string {
-    const token = getStoredToken() || '';
-    const qs = new URLSearchParams();
-    qs.set('format', format);
-    qs.set('token', token);
+  async downloadExport(
+    format: 'csv' | 'excel',
+    params: Record<string, string | number | undefined>,
+    filename?: string
+  ): Promise<void> {
+    const queryParams: Record<string, string> = { format };
     for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== '' && v !== 'all') qs.set(k, String(v));
+      if (v !== undefined && v !== '' && v !== 'all') queryParams[k] = String(v);
     }
-    return `${API_BASE_URL}/transactions/export?${qs.toString()}`;
+    const res = await apiClient.get<Blob>('/transactions/export', {
+      params: queryParams,
+      responseType: 'blob',
+    });
+    triggerBlobDownload(
+      res.data,
+      filename || `transaksi-family-finance.${format === 'excel' ? 'xls' : 'csv'}`
+    );
+  },
+  async downloadAttachment(attachment: Attachment): Promise<void> {
+    const res = await apiClient.get<Blob>(`/attachments/${attachment.id}`, {
+      responseType: 'blob',
+    });
+    triggerBlobDownload(res.data, attachment.file_name || `lampiran-${attachment.id}`);
   },
 };
 
@@ -593,6 +618,7 @@ export const businessesApi = {
       name?: string;
       category?: string;
       description?: string | null;
+      initial_capital?: number;
       qris_merchant_name?: string | null;
       qris_static_payload?: string | null;
       qris_image_url?: string | null;
