@@ -4,7 +4,7 @@ import { businessesApi, extractApiError, resolveApiMediaUrl } from '../../servic
 import type { BusinessProduct } from '../../types/finance';
 import { formatIDR } from '../../utils/finance';
 import { computeProductMargin, compressImageFileToBase64 } from '../../utils/pos';
-import { isSafeHttpUrl } from '../../utils/qris';
+import { isInternalBusinessMediaUrl, isSafeHttpUrl } from '../../utils/qris';
 import { Button, Input, Modal } from '../ui/Primitives';
 
 interface ProductFormModalProps {
@@ -41,6 +41,7 @@ export function ProductFormModal({
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [imageMime, setImageMime] = useState<string | null>(null);
   const [clearImage, setClearImage] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,11 +60,13 @@ export function ProductFormModal({
       setTrackStock(product.track_stock);
       setIsActive(product.is_active);
       const currentUrl = product.image_url || '';
-      setImageUrl(currentUrl.startsWith('/api/v1/business-media/') ? '' : currentUrl);
-      setImageMode(currentUrl && !currentUrl.startsWith('/api/v1/business-media/') ? 'url' : 'upload');
+      const isInternalMedia = isInternalBusinessMediaUrl(currentUrl);
+      setImageUrl(isInternalMedia ? '' : currentUrl);
+      setImageMode(currentUrl && !isInternalMedia ? 'url' : 'upload');
       setImageBase64(null);
       setImageMime(null);
       setClearImage(false);
+      setPreviewError(false);
     } else {
       setName('');
       setSku('');
@@ -79,6 +82,7 @@ export function ProductFormModal({
       setImageBase64(null);
       setImageMime(null);
       setClearImage(false);
+      setPreviewError(false);
     }
   }, [open, product]);
 
@@ -104,6 +108,7 @@ export function ProductFormModal({
       setImageBase64(compressed.contentBase64);
       setImageMime(compressed.mimeType);
       setClearImage(false);
+      setPreviewError(false);
       setImageMode('upload');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memproses gambar.');
@@ -151,7 +156,10 @@ export function ProductFormModal({
         payload.image_base64 = imageBase64;
         payload.image_mime = imageMime;
       } else if (imageMode === 'url') {
-        payload.image_url = imageUrl.trim() || null;
+        const trimmedUrl = imageUrl.trim();
+        if (!isInternalBusinessMediaUrl(trimmedUrl)) {
+          payload.image_url = trimmedUrl || null;
+        }
       }
 
       if (isEditing && product) {
@@ -186,8 +194,14 @@ export function ProductFormModal({
         {/* Product Image Picker & Preview */}
         <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row gap-4 items-start sm:items-center">
           <div className="w-24 h-24 rounded-xl bg-white border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
-            {previewImageSrc ? (
-              <img src={previewImageSrc} alt="Preview produk" className="w-full h-full object-cover" />
+            {previewImageSrc && !previewError ? (
+              <img
+                src={previewImageSrc}
+                alt="Preview produk"
+                referrerPolicy="no-referrer"
+                onError={() => setPreviewError(true)}
+                className="w-full h-full object-cover"
+              />
             ) : (
               <ImagePlus className="w-7 h-7 text-slate-300" />
             )}

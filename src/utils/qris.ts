@@ -138,3 +138,18 @@ export function isSafeHttpUrl(raw: string | null | undefined): boolean {
     return false;
   }
 }
+
+export function isInternalBusinessMediaUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('..')) return false;
+  if (trimmed.startsWith('/api/v1/business-media/')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.pathname.startsWith('/api/v1/business-media/');
+  } catch {
+    return false;
+  }
+}

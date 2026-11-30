@@ -35,7 +35,7 @@ import type {
 } from '../types/finance';
 import { formatDateID, formatDateTimeID, formatIDR } from '../utils/finance';
 import { computeCartTotals, computeProductMargin, compressImageFileToBase64 } from '../utils/pos';
-import { isSafeHttpUrl } from '../utils/qris';
+import { isInternalBusinessMediaUrl, isSafeHttpUrl } from '../utils/qris';
 import { ProductFormModal } from '../components/businesses/ProductFormModal';
 import { QrisPaymentModal } from '../components/businesses/QrisPaymentModal';
 import { Button, Card, EmptyState, ErrorBanner, Input, Modal, Select, StatCard } from '../components/ui/Primitives';
@@ -62,6 +62,38 @@ function makeIdempotencyKey(): string {
     return crypto.randomUUID();
   }
   return `pos-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function ProductMediaImage({
+  src,
+  alt,
+  fallback,
+  className = 'w-full h-full object-cover',
+}: {
+  src: string | null;
+  alt: string;
+  fallback: React.ReactNode;
+  className?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return <>{fallback}</>;
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
 }
 
 export function BusinessesPage() {
@@ -188,7 +220,7 @@ export function BusinessesPage() {
     setQrisMerchantName(selectedBusiness.qris_merchant_name || selectedBusiness.name);
     setQrisStaticPayload(selectedBusiness.qris_static_payload || '');
     const imgUrl = selectedBusiness.qris_image_url || '';
-    setQrisImageUrl(imgUrl.startsWith('/api/v1/business-media/') ? '' : imgUrl);
+    setQrisImageUrl(isInternalBusinessMediaUrl(imgUrl) ? '' : imgUrl);
     setQrisImageBase64(null);
     setQrisImageMime(null);
   }, [selectedBusiness]);
@@ -514,7 +546,7 @@ export function BusinessesPage() {
       if (qrisImageBase64 && qrisImageMime) {
         payload.qris_image_base64 = qrisImageBase64;
         payload.qris_image_mime = qrisImageMime;
-      } else if (qrisImageUrl.trim()) {
+      } else if (qrisImageUrl.trim() && !isInternalBusinessMediaUrl(qrisImageUrl.trim())) {
         payload.qris_image_url = qrisImageUrl.trim();
       }
       await businessesApi.update(selectedBusiness.id, payload);
@@ -782,18 +814,16 @@ export function BusinessesPage() {
                           >
                             <div>
                               <div className="relative aspect-[4/3] bg-slate-100 overflow-hidden">
-                                {imgSrc ? (
-                                  <img
-                                    src={imgSrc}
-                                    alt={prod.name}
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full flex flex-col items-center justify-center text-slate-400">
-                                    <Package className="w-8 h-8" />
-                                    <span className="text-[11px] mt-1">{prod.category}</span>
-                                  </div>
-                                )}
+                                <ProductMediaImage
+                                  src={imgSrc}
+                                  alt={prod.name}
+                                  fallback={
+                                    <div className="w-full h-full flex flex-col items-center justify-center text-slate-400">
+                                      <Package className="w-8 h-8" />
+                                      <span className="text-[11px] mt-1">{prod.category}</span>
+                                    </div>
+                                  }
+                                />
                                 {inCart > 0 && (
                                   <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-bold font-mono tabular-nums shadow">
                                     {inCart} di keranjang
@@ -1092,11 +1122,11 @@ export function BusinessesPage() {
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-3">
                                   <div className="w-11 h-11 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
-                                    {imgSrc ? (
-                                      <img src={imgSrc} alt={prod.name} className="w-full h-full object-cover" />
-                                    ) : (
-                                      <Package className="w-4 h-4 text-slate-400" />
-                                    )}
+                                    <ProductMediaImage
+                                      src={imgSrc}
+                                      alt={prod.name}
+                                      fallback={<Package className="w-4 h-4 text-slate-400" />}
+                                    />
                                   </div>
                                   <div>
                                     <p className="font-semibold text-slate-900">{prod.name}</p>

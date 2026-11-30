@@ -402,4 +402,34 @@ test('Security guards reject foreign attachments, unauthorized savings source ac
   assert.equal(validConfirm.order.payment_status, 'paid');
 });
 
+test('updateBusinessProduct preserves uploaded image_data when internal business-media URL is submitted on edit', async () => {
+  const { createBusiness, createBusinessProduct, updateBusinessProduct } = await import('./business');
+  const state = createDemoSeedState();
+  const biz = createBusiness(state, 1, { name: 'Toko Keripik', initial_capital: 500000 });
+
+  // 1x1 transparent PNG base64
+  const tinyPngBase64 =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const created = createBusinessProduct(state, 1, biz.id, {
+    name: 'Keripik Singkong Pedas',
+    selling_price: 10000,
+    cost_price: 5000,
+    stock: 49,
+    image_base64: tinyPngBase64,
+    image_mime: 'image/png',
+  });
+
+  assert.ok(created.image_url?.startsWith('/api/v1/business-media/products/'));
+
+  const updated = updateBusinessProduct(state, 1, biz.id, created.id, {
+    selling_price: 10001,
+    image_url: `https://menkeu-app-production.up.railway.app${created.image_url}`,
+  });
+
+  assert.equal(updated.selling_price, 10001);
+  assert.equal(updated.image_url, created.image_url);
+  const stored = state.business_products.find((p) => p.id === created.id)!;
+  assert.ok(stored.image_data && stored.image_token);
+});
+
 

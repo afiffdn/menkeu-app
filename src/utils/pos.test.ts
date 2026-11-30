@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDynamicQrisPayload, crc16CcittFalse, isSafeHttpUrl } from './qris';
+import { buildDynamicQrisPayload, crc16CcittFalse, isInternalBusinessMediaUrl, isSafeHttpUrl } from './qris';
 import { computeCartTotals, computeProductMargin } from './pos';
 
 test('crc16CcittFalse computes standard EMVCo CRC-16 checksum', () => {
@@ -51,6 +51,16 @@ test('isSafeHttpUrl rejects javascript and data URIs while permitting safe URLs'
   assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
   assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
   assert.equal(isSafeHttpUrl('/api/v1/business-media/products/../../etc/passwd'), false);
+});
+
+test('isInternalBusinessMediaUrl recognizes both relative and absolute backend media URLs', () => {
+  assert.equal(isInternalBusinessMediaUrl('/api/v1/business-media/products/5/tok123'), true);
+  assert.equal(
+    isInternalBusinessMediaUrl('https://menkeu-app-production.up.railway.app/api/v1/business-media/products/5/tok123'),
+    true
+  );
+  assert.equal(isInternalBusinessMediaUrl('https://cdn.example.com/keripik.jpg'), false);
+  assert.equal(isInternalBusinessMediaUrl('/src/assets/images/pos_kopi_susu_1795958953074.jpg'), false);
 });
 
 test('computeCartTotals calculates subtotal, clamped discount, tax, cost, and estimated profit', () => {

@@ -107,13 +107,17 @@ class BusinessController extends ApiController
             $business->qris_image_url = null;
         } elseif (array_key_exists('qris_image_url', $validated)) {
             $url = trim((string) ($validated['qris_image_url'] ?? '')) ?: null;
-            if ($url && ! $this->qris->isSafeHttpUrl($url)) {
-                return $this->error('URL gambar QRIS harus menggunakan http:// atau https://.', 422);
+            if ($url && $this->isInternalBusinessMediaUrl($url) && $business->qris_image_data) {
+                // Preserve existing uploaded QRIS photo when internal media URL is echoed back
+            } else {
+                if ($url && ! $this->qris->isSafeHttpUrl($url)) {
+                    return $this->error('URL gambar QRIS harus menggunakan http:// atau https://.', 422);
+                }
+                $business->qris_image_url = $url;
+                $business->qris_image_data = null;
+                $business->qris_image_mime = null;
+                $business->qris_image_token = null;
             }
-            $business->qris_image_url = $url;
-            $business->qris_image_data = null;
-            $business->qris_image_mime = null;
-            $business->qris_image_token = null;
         }
 
         DB::transaction(function () use ($request, $business, $validated): void {
@@ -299,13 +303,17 @@ class BusinessController extends ApiController
             $product->image_url = null;
         } elseif (array_key_exists('image_url', $validated)) {
             $url = trim((string) ($validated['image_url'] ?? '')) ?: null;
-            if ($url && ! $this->qris->isSafeHttpUrl($url)) {
-                return $this->error('URL gambar produk harus berupa link http:// atau https://.', 422);
+            if ($url && $this->isInternalBusinessMediaUrl($url) && $product->image_data) {
+                // Preserve existing uploaded product photo when internal media URL is echoed back
+            } else {
+                if ($url && ! $this->qris->isSafeHttpUrl($url)) {
+                    return $this->error('URL gambar produk harus berupa link http:// atau https://.', 422);
+                }
+                $product->image_url = $url;
+                $product->image_data = null;
+                $product->image_mime = null;
+                $product->image_token = null;
             }
-            $product->image_url = $url;
-            $product->image_data = null;
-            $product->image_mime = null;
-            $product->image_token = null;
         }
 
         $product->fill(collect($validated)->only([
@@ -580,5 +588,22 @@ class BusinessController extends ApiController
         }
 
         return ['base64' => $stripped, 'mime' => $mimeType];
+    }
+
+    private function isInternalBusinessMediaUrl(?string $url): bool
+    {
+        if (! $url) {
+            return false;
+        }
+        $trimmed = trim($url);
+        if ($trimmed === '' || str_contains($trimmed, '..')) {
+            return false;
+        }
+        if (str_starts_with($trimmed, '/api/v1/business-media/')) {
+            return true;
+        }
+        $path = parse_url($trimmed, PHP_URL_PATH);
+
+        return is_string($path) && str_starts_with($path, '/api/v1/business-media/');
     }
 }

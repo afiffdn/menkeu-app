@@ -59,7 +59,19 @@ export function resolveApiMediaUrl(url?: string | null): string | null {
     }
     return trimmed;
   }
-  if (trimmed.startsWith('/src/assets/') || /^https?:\/\//i.test(trimmed)) {
+  if (trimmed.startsWith('/src/assets/')) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      trimmed.startsWith('http://') &&
+      !trimmed.includes('localhost') &&
+      !trimmed.includes('127.0.0.1')
+    ) {
+      return `https://${trimmed.slice('http://'.length)}`;
+    }
     return trimmed;
   }
   return null;

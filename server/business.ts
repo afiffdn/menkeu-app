@@ -9,7 +9,7 @@ import type {
   PosPaymentMethod,
 } from '../src/types/finance';
 import { computeCartTotals } from '../src/utils/pos';
-import { buildDynamicQrisPayload, isSafeHttpUrl } from '../src/utils/qris';
+import { buildDynamicQrisPayload, isInternalBusinessMediaUrl, isSafeHttpUrl } from '../src/utils/qris';
 import { createTransaction, DomainError, nextId } from './ledger';
 import type {
   BusinessLedgerEntryRecord,
@@ -434,13 +434,17 @@ export function updateBusiness(
     biz.qris_image_url = null;
   } else if (input.qris_image_url !== undefined) {
     const url = input.qris_image_url?.trim() || null;
-    if (url && !isSafeHttpUrl(url)) {
-      throw new DomainError('URL gambar QRIS harus memakai http:// atau https://.', 422);
+    if (url && isInternalBusinessMediaUrl(url) && biz.qris_image_data) {
+      // Preserve existing uploaded QRIS photo when internal media URL is echoed back
+    } else {
+      if (url && !isSafeHttpUrl(url)) {
+        throw new DomainError('URL gambar QRIS harus memakai http:// atau https://.', 422);
+      }
+      biz.qris_image_url = url;
+      biz.qris_image_data = null;
+      biz.qris_image_mime = null;
+      biz.qris_image_token = null;
     }
-    biz.qris_image_url = url;
-    biz.qris_image_data = null;
-    biz.qris_image_mime = null;
-    biz.qris_image_token = null;
   }
 
   biz.updated_at = new Date().toISOString();
@@ -581,13 +585,17 @@ export function updateBusinessProduct(
     product.image_url = null;
   } else if (input.image_url !== undefined) {
     const url = input.image_url?.trim() || null;
-    if (url && !isSafeHttpUrl(url)) {
-      throw new DomainError('URL gambar produk harus http:// atau https://.', 422);
+    if (url && isInternalBusinessMediaUrl(url) && product.image_data) {
+      // Preserve existing uploaded product photo when internal media URL is echoed back
+    } else {
+      if (url && !isSafeHttpUrl(url)) {
+        throw new DomainError('URL gambar produk harus http:// atau https://.', 422);
+      }
+      product.image_url = url;
+      product.image_data = null;
+      product.image_mime = null;
+      product.image_token = null;
     }
-    product.image_url = url;
-    product.image_data = null;
-    product.image_mime = null;
-    product.image_token = null;
   }
 
   product.updated_at = new Date().toISOString();
