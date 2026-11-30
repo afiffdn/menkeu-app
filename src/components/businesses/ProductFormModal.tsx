@@ -303,7 +303,7 @@ export function ProductFormModal({
             label="Harga Jual (Rp)"
             type="number"
             min="1"
-            step="100"
+            step="1"
             placeholder="18000"
             value={sellingPrice}
             onChange={(e) => setSellingPrice(e.target.value)}
@@ -313,7 +313,7 @@ export function ProductFormModal({
             label="Harga Modal / HPP (Rp)"
             type="number"
             min="0"
-            step="100"
+            step="1"
             placeholder="7500"
             value={costPrice}
             onChange={(e) => setCostPrice(e.target.value)}

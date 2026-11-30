@@ -861,7 +861,7 @@ export function BusinessesPage() {
                         label="Diskon (Rp)"
                         type="number"
                         min="0"
-                        step="500"
+                        step="1"
                         value={discountAmount}
                         onChange={(e) => setDiscountAmount(e.target.value)}
                       />
@@ -1462,7 +1462,7 @@ export function BusinessesPage() {
               label="Modal Awal Kas Usaha (Rp)"
               type="number"
               min="0"
-              step="10000"
+              step="1"
               value={newBizCapital}
               onChange={(e) => setNewBizCapital(e.target.value)}
             />
@@ -1530,7 +1530,7 @@ export function BusinessesPage() {
               label="Nominal (Rp)"
               type="number"
               min="1"
-              step="1000"
+              step="1"
               value={ledgerAmount}
               onChange={(e) => setLedgerAmount(e.target.value)}
               required
