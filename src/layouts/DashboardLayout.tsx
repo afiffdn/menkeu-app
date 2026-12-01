@@ -15,6 +15,7 @@ import {
   Plus,
   Settings,
   ShieldAlert,
+  Smartphone,
   Store,
   TrendingUp,
   UserCheck,
@@ -55,6 +56,7 @@ const NAV_GROUPS = [
     items: [
       { to: '/businesses', label: 'Usaha & POS', icon: Store },
       { to: '/family', label: 'Anggota Keluarga', icon: Users },
+      { to: '/mobile', label: 'Aplikasi Mobile', icon: Smartphone },
       { to: '/settings', label: 'Pengaturan', icon: Settings },
     ],
   },

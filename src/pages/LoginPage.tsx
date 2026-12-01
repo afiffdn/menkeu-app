@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Eye, EyeOff, LogIn, UserPlus } from 'lucide-react';
@@ -12,6 +12,7 @@ import { Button, ErrorBanner, Input } from '../components/ui/Primitives';
 export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [showPassword, setShowPassword] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
 
@@ -30,7 +31,12 @@ export function LoginPage() {
         email: values.email.trim().toLowerCase(),
         password: values.password,
       });
-      navigate('/', { replace: true });
+      const isStandalone =
+        typeof window !== 'undefined' &&
+        (window.matchMedia?.('(display-mode: standalone)').matches ||
+          Boolean((window.navigator as { standalone?: boolean }).standalone));
+      const fromPath = (location.state as { from?: string } | null)?.from;
+      navigate(fromPath === '/mobile' || isStandalone ? '/mobile' : '/', { replace: true });
     } catch (err) {
       setServerError(extractApiError(err));
     }

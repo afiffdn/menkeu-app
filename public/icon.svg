@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="ffBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D9488" />
+      <stop offset="100%" stop-color="#115E59" />
+    </linearGradient>
+    <linearGradient id="ffAccent" x1="120" y1="120" x2="392" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#99F6E4" />
+      <stop offset="100%" stop-color="#FFFFFF" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#ffBg)" />
+  <path
+    d="M116 226L256 116L396 226V368C396 385.673 381.673 400 364 400H148C130.327 400 116 385.673 116 368V226Z"
+    fill="url(#ffAccent)"
+    fill-opacity="0.16"
+    stroke="#CCFBF1"
+    stroke-width="20"
+    stroke-linejoin="round"
+  />
+  <rect x="164" y="232" width="184" height="124" rx="26" fill="#FFFFFF" />
+  <path d="M164 268H348" stroke="#0D9488" stroke-width="14" />
+  <rect x="278" y="294" width="78" height="42" rx="14" fill="#0D9488" />
+  <circle cx="302" cy="315" r="9" fill="#99F6E4" />
+  <path d="M214 198L256 164L298 198" stroke="#99F6E4" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

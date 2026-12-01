@@ -1,5 +1,6 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { MotionConfig } from 'motion/react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { PeriodProvider } from './hooks/usePeriod';
 import { DashboardLayout } from './layouts/DashboardLayout';
@@ -13,12 +14,29 @@ import { FamilyPage } from './pages/FamilyPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { InvestmentsPage } from './pages/InvestmentsPage';
 import { LoginPage } from './pages/LoginPage';
+import { MobileAppPage } from './pages/MobileAppPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { SavingsPage } from './pages/SavingsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
+
+function LoginRedirectFallback() {
+  const location = useLocation();
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(display-mode: standalone)').matches ||
+      Boolean((window.navigator as { standalone?: boolean }).standalone));
+  const fromPath = (location.state as { from?: string } | null)?.from;
+  const target = fromPath === '/mobile' || isStandalone ? '/mobile' : '/';
+  return <Navigate to={target} replace />;
+}
+
+function UnauthenticatedRedirect() {
+  const location = useLocation();
+  return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+}
 
 function AppRoutes() {
   const { user, loading } = useAuth();
@@ -38,7 +56,7 @@ function AppRoutes() {
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<UnauthenticatedRedirect />} />
       </Routes>
     );
   }
@@ -46,10 +64,12 @@ function AppRoutes() {
   return (
     <PeriodProvider key={user.id}>
       <Routes>
-        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/login" element={<LoginRedirectFallback />} />
         <Route path="/register" element={<Navigate to="/" replace />} />
         <Route path="/forgot-password" element={<Navigate to="/" replace />} />
         <Route path="/reset-password" element={<Navigate to="/" replace />} />
+
+        <Route path="/mobile" element={<MobileAppPage />} />
 
         <Route element={<DashboardLayout />}>
           <Route path="/" element={<DashboardPage />} />
@@ -74,10 +94,12 @@ function AppRoutes() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
-    </AuthProvider>
+    <MotionConfig reducedMotion="user">
+      <AuthProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </AuthProvider>
+    </MotionConfig>
   );
 }

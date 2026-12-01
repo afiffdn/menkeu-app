@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -2379,6 +2380,8 @@ async function bootstrapServer() {
 
   app.use('/api/v1', api);
 
+  const httpServer = http.createServer(app);
+
   // Vite middleware in dev, static dist in production
   const isProd = process.env.NODE_ENV === 'production';
   if (isProd && fs.existsSync(path.resolve(process.cwd(), 'dist'))) {
@@ -2388,14 +2391,17 @@ async function bootstrapServer() {
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
   const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Family Finance server running at http://localhost:${PORT}`);
   });
 }
