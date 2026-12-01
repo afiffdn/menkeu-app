@@ -44,7 +44,7 @@ import {
   createBusinessLedgerEntry,
   createBusinessProduct,
   createPosOrder,
-  deactivateBusiness,
+  deleteBusiness,
   deleteBusinessProduct,
   hydrateBusiness,
   hydrateBusinessLedgerEntry,
@@ -2133,12 +2133,12 @@ async function bootstrapServer() {
   api.delete('/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
     try {
       mutateDb((state) => {
-        deactivateBusiness(state, req.userId!, Number(req.params.id));
+        deleteBusiness(state, req.userId!, Number(req.params.id));
       });
-      return sendSuccess(res, 'Usaha berhasil dinonaktifkan', null);
+      return sendSuccess(res, 'Usaha berhasil dihapus permanen', null);
     } catch (err) {
       if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
-      return sendError(res, 'Gagal menonaktifkan usaha.', 500);
+      return sendError(res, 'Gagal menghapus usaha.', 500);
     }
   });
 

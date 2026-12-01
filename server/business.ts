@@ -321,6 +321,8 @@ export function hydrateBusiness(
     (o) => o.business_id === biz.id && o.payment_method === 'qris' && o.payment_status === 'pending'
   ).length;
 
+  const outstandingLoanBalance = computeOutstandingLoanBalance(state, biz.id);
+
   return {
     id: biz.id,
     user_id: biz.user_id,
@@ -333,6 +335,7 @@ export function hydrateBusiness(
     currency: biz.currency,
     initial_capital: Number(biz.initial_capital),
     cash_balance: Math.round(Number(biz.cash_balance) * 100) / 100,
+    outstanding_loan_balance: outstandingLoanBalance,
     qris_merchant_name: biz.qris_merchant_name,
     qris_static_payload: biz.qris_static_payload,
     qris_image_url: resolveBusinessQrisImageUrl(biz),
@@ -346,6 +349,17 @@ export function hydrateBusiness(
     created_at: biz.created_at,
     updated_at: biz.updated_at,
   };
+}
+
+export function computeOutstandingLoanBalance(state: DatabaseState, businessId: number): number {
+  let borrowed = 0;
+  let repaid = 0;
+  for (const entry of state.business_ledger_entries) {
+    if (entry.business_id !== businessId) continue;
+    if (entry.type === 'owner_loan') borrowed += Number(entry.amount) || 0;
+    else if (entry.type === 'loan_repayment') repaid += Number(entry.amount) || 0;
+  }
+  return Math.max(0, Math.round((borrowed - repaid) * 100) / 100);
 }
 
 export function computeUserBusinessOverview(
@@ -701,6 +715,44 @@ export function deactivateBusiness(
       changes: [{ field: 'is_active', label: 'Status Usaha', from: 'Aktif', to: 'Nonaktif' }],
     });
   }
+}
+
+export function deleteBusiness(
+  state: DatabaseState,
+  currentUserId: number,
+  businessId: number
+): void {
+  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
+  const famId = resolveBusinessFamilyId(state, biz);
+  const actorName = getUserName(state, currentUserId);
+  const nowIso = new Date().toISOString();
+
+  if (famId != null) {
+    const famMembers = state.family_members.filter(
+      (m) => m.family_id === famId && m.user_id !== currentUserId
+    );
+    for (const m of famMembers) {
+      state.notifications.push({
+        id: nextId(state, 'notifications'),
+        user_id: m.user_id,
+        title: `Usaha Dihapus: ${biz.name}`,
+        message: `${actorName} menghapus unit usaha "${biz.name}" beserta katalog & riwayat kasirnya.`,
+        type: 'warning',
+        is_read: false,
+        created_at: nowIso,
+      });
+    }
+  }
+
+  const orderIds = new Set(
+    state.pos_orders.filter((o) => o.business_id === businessId).map((o) => o.id)
+  );
+  state.pos_order_items = state.pos_order_items.filter((i) => !orderIds.has(i.pos_order_id));
+  state.pos_orders = state.pos_orders.filter((o) => o.business_id !== businessId);
+  state.business_products = state.business_products.filter((p) => p.business_id !== businessId);
+  state.business_ledger_entries = state.business_ledger_entries.filter((e) => e.business_id !== businessId);
+  state.business_audit_logs = state.business_audit_logs.filter((l) => l.business_id !== businessId);
+  state.businesses = state.businesses.filter((b) => b.id !== businessId);
 }
 
 export function createBusinessProduct(
@@ -1330,16 +1382,44 @@ export function createBusinessLedgerEntry(
   }
 ): { entry: BusinessLedgerEntry; business: Business } {
   const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
+  const validTypes: Array<Exclude<BusinessLedgerType, 'sale'>> = [
+    'capital_in',
+    'expense',
+    'profit_withdrawal',
+    'owner_loan',
+    'loan_repayment',
+  ];
+  if (!validTypes.includes(input.type)) {
+    throw new DomainError('Jenis mutasi kas usaha tidak valid.', 422);
+  }
+
   const amount = Math.round(Number(input.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new DomainError('Nominal harus lebih besar dari Rp0.', 422);
   }
 
-  if ((input.type === 'expense' || input.type === 'profit_withdrawal') && biz.cash_balance < amount) {
+  const prevLoan = computeOutstandingLoanBalance(state, biz.id);
+
+  if (
+    (input.type === 'expense' || input.type === 'profit_withdrawal' || input.type === 'owner_loan') &&
+    biz.cash_balance < amount
+  ) {
     throw new DomainError(
       `Saldo kas usaha "${biz.name}" tidak mencukupi (tersedia ${new Intl.NumberFormat('id-ID').format(biz.cash_balance)}).`,
       422
     );
+  }
+
+  if (input.type === 'loan_repayment') {
+    if (prevLoan <= 0) {
+      throw new DomainError('Tidak ada pinjaman/kasbon usaha yang perlu dikembalikan.', 422);
+    }
+    if (amount > prevLoan) {
+      throw new DomainError(
+        `Nominal pengembalian melebihi sisa pinjaman (${formatIDRPlain(prevLoan)}).`,
+        422
+      );
+    }
   }
 
   let linkedTxId: number | null = null;
@@ -1354,6 +1434,17 @@ export function createBusinessLedgerEntry(
       is_asset_allocation: true,
     });
     linkedTxId = res.transaction.id;
+  } else if (input.type === 'loan_repayment' && input.account_id) {
+    const res = createTransaction(state, currentUserId, {
+      type: 'expense',
+      category_id: 18,
+      account_id: input.account_id,
+      amount,
+      transaction_date: input.entry_date,
+      notes: `Kembalikan pinjaman ke ${biz.name}${input.notes ? ` — ${input.notes}` : ''}`,
+      is_asset_allocation: true,
+    });
+    linkedTxId = res.transaction.id;
   } else if (input.type === 'profit_withdrawal' && input.account_id) {
     const res = createTransaction(state, currentUserId, {
       type: 'income',
@@ -1365,10 +1456,21 @@ export function createBusinessLedgerEntry(
       is_asset_allocation: true,
     });
     linkedTxId = res.transaction.id;
+  } else if (input.type === 'owner_loan' && input.account_id) {
+    const res = createTransaction(state, currentUserId, {
+      type: 'income',
+      category_id: 3,
+      account_id: input.account_id,
+      amount,
+      transaction_date: input.entry_date,
+      notes: `Pinjam/kasbon dari ${biz.name}${input.notes ? ` — ${input.notes}` : ''}`,
+      is_asset_allocation: true,
+    });
+    linkedTxId = res.transaction.id;
   }
 
   const prevBalance = Number(biz.cash_balance);
-  if (input.type === 'capital_in') {
+  if (input.type === 'capital_in' || input.type === 'loan_repayment') {
     biz.cash_balance = Math.round((biz.cash_balance + amount) * 100) / 100;
   } else {
     biz.cash_balance = Math.round((biz.cash_balance - amount) * 100) / 100;
@@ -1378,7 +1480,15 @@ export function createBusinessLedgerEntry(
 
   const resolvedCategory =
     input.category.trim() ||
-    (input.type === 'expense' ? 'Operasional' : input.type === 'capital_in' ? 'Tambah Modal' : 'Tarik Laba');
+    (input.type === 'expense'
+      ? 'Operasional'
+      : input.type === 'capital_in'
+      ? 'Tambah Modal'
+      : input.type === 'owner_loan'
+      ? 'Pinjam / Kasbon Usaha'
+      : input.type === 'loan_repayment'
+      ? 'Kembalikan Pinjaman Usaha'
+      : 'Tarik Laba');
 
   const rec: BusinessLedgerEntryRecord = {
     id: nextId(state, 'business_ledger_entries'),
@@ -1396,22 +1506,43 @@ export function createBusinessLedgerEntry(
   };
   state.business_ledger_entries.push(rec);
 
+  const nextLoan = computeOutstandingLoanBalance(state, biz.id);
   const typeLabel =
     input.type === 'capital_in'
       ? 'Tambah Modal'
       : input.type === 'profit_withdrawal'
       ? 'Tarik Laba'
+      : input.type === 'owner_loan'
+      ? 'Pinjam / Kasbon'
+      : input.type === 'loan_repayment'
+      ? 'Kembalikan Pinjaman'
       : 'Biaya Usaha';
+
+  const changes: BusinessAuditChangeItem[] = [
+    { field: 'type', label: 'Jenis Mutasi', from: null, to: typeLabel },
+    { field: 'amount', label: 'Nominal', from: null, to: formatIDRPlain(amount) },
+    {
+      field: 'cash_balance',
+      label: 'Saldo Kas Usaha',
+      from: formatIDRPlain(prevBalance),
+      to: formatIDRPlain(biz.cash_balance),
+    },
+  ];
+  if (input.type === 'owner_loan' || input.type === 'loan_repayment') {
+    changes.push({
+      field: 'outstanding_loan_balance',
+      label: 'Sisa Kasbon Usaha',
+      from: formatIDRPlain(prevLoan),
+      to: formatIDRPlain(nextLoan),
+    });
+  }
+
   recordBusinessAuditLog(state, biz, currentUserId, {
     action: 'ledger_entry_created',
     entity_type: 'ledger',
     entity_id: rec.id,
     summary: `Mencatat ${typeLabel} (${resolvedCategory}) sebesar ${formatIDRPlain(amount)}${rec.notes ? ` — ${rec.notes}` : ''}`,
-    changes: [
-      { field: 'type', label: 'Jenis Mutasi', from: null, to: typeLabel },
-      { field: 'amount', label: 'Nominal', from: null, to: formatIDRPlain(amount) },
-      { field: 'cash_balance', label: 'Saldo Kas Usaha', from: formatIDRPlain(prevBalance), to: formatIDRPlain(biz.cash_balance) },
-    ],
+    changes,
   });
 
   return {

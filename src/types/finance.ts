@@ -377,7 +377,13 @@ export interface MultiYearPoint {
 
 export type PosPaymentMethod = 'cash' | 'qris' | 'transfer';
 export type PosPaymentStatus = 'pending' | 'paid' | 'cancelled' | 'expired';
-export type BusinessLedgerType = 'sale' | 'capital_in' | 'expense' | 'profit_withdrawal';
+export type BusinessLedgerType =
+  | 'sale'
+  | 'capital_in'
+  | 'expense'
+  | 'profit_withdrawal'
+  | 'owner_loan'
+  | 'loan_repayment';
 
 export interface Business {
   id: number;
@@ -391,6 +397,7 @@ export interface Business {
   currency: string;
   initial_capital: number;
   cash_balance: number;
+  outstanding_loan_balance: number;
   qris_merchant_name?: string | null;
   qris_static_payload?: string | null;
   qris_image_url?: string | null;

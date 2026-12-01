@@ -154,6 +154,10 @@ export function BusinessesPage() {
   const [editBizCapital, setEditBizCapital] = useState('0');
   const [savingEditBiz, setSavingEditBiz] = useState(false);
 
+  // Delete Business confirmation modal
+  const [deleteBizOpen, setDeleteBizOpen] = useState(false);
+  const [deletingBiz, setDeletingBiz] = useState(false);
+
   // Product modal
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<BusinessProduct | null>(null);
@@ -474,6 +478,27 @@ export function BusinessesPage() {
     }
   };
 
+  const handleDeleteBusiness = async () => {
+    if (!selectedBusiness) return;
+    setError(null);
+    setDeletingBiz(true);
+    const removedName = selectedBusiness.name;
+    try {
+      await businessesApi.remove(selectedBusiness.id);
+      setDeleteBizOpen(false);
+      setEditBizOpen(false);
+      setCart([]);
+      setSelectedBusinessId(null);
+      await loadAll();
+      triggerRefresh();
+      setBannerMessage(`Usaha "${removedName}" berhasil dihapus permanen.`);
+    } catch (err) {
+      setError(extractApiError(err));
+    } finally {
+      setDeletingBiz(false);
+    }
+  };
+
   const handleDeleteProduct = async (prod: BusinessProduct) => {
     if (!selectedBusiness) return;
     try {
@@ -522,7 +547,13 @@ export function BusinessesPage() {
       setLedgerAccountId('');
       await reloadSelectedBusinessDetails(selectedBusiness.id);
       triggerRefresh();
-      setBannerMessage('Catatan keuangan usaha berhasil disimpan.');
+      setBannerMessage(
+        ledgerType === 'owner_loan'
+          ? 'Pinjaman / kasbon dari kas usaha berhasil dicatat.'
+          : ledgerType === 'loan_repayment'
+          ? 'Pengembalian pinjaman ke kas usaha berhasil dicatat.'
+          : 'Catatan keuangan usaha berhasil disimpan.'
+      );
     } catch (err) {
       setError(extractApiError(err));
     } finally {
@@ -657,10 +688,24 @@ export function BusinessesPage() {
             </select>
           )}
           {selectedBusiness && canEditSelected && (
-            <Button variant="outline" onClick={openEditBusinessModal}>
-              <Settings2 className="w-4 h-4" />
-              Atur Usaha &amp; Modal
-            </Button>
+            <>
+              <Button variant="outline" onClick={openEditBusinessModal}>
+                <Settings2 className="w-4 h-4" />
+                Atur Usaha &amp; Modal
+              </Button>
+              <Button
+                variant="outline"
+                aria-label={`Hapus usaha ${selectedBusiness.name}`}
+                onClick={() => {
+                  setError(null);
+                  setDeleteBizOpen(true);
+                }}
+                className="text-red-600 border-red-200 hover:bg-red-50"
+              >
+                <Trash2 className="w-4 h-4" />
+                Hapus Usaha
+              </Button>
+            </>
           )}
           {!isViewerInFamily && (
             <Button onClick={() => setCreateBizOpen(true)}>
@@ -1430,13 +1475,15 @@ export function BusinessesPage() {
                       </p>
                     </div>
                     {canEditSelected && (
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => {
                             setLedgerType('expense');
                             setLedgerCategory('Belanja Bahan');
+                            setLedgerAmount('');
+                            setLedgerAccountId('');
                             setLedgerModalOpen(true);
                           }}
                         >
@@ -1444,9 +1491,23 @@ export function BusinessesPage() {
                         </Button>
                         <Button
                           size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setLedgerType('owner_loan');
+                            setLedgerCategory('Pinjam / Kasbon Usaha');
+                            setLedgerAmount('');
+                            setLedgerAccountId('');
+                            setLedgerModalOpen(true);
+                          }}
+                        >
+                          Pinjam / Kasbon
+                        </Button>
+                        <Button
+                          size="sm"
                           onClick={() => {
                             setLedgerType('profit_withdrawal');
                             setLedgerCategory('Tarik Laba Usaha');
+                            setLedgerAmount('');
                             setLedgerAccountId(accounts[0] ? String(accounts[0].id) : '');
                             setLedgerModalOpen(true);
                           }}
@@ -1472,6 +1533,36 @@ export function BusinessesPage() {
                     )}
                   </div>
 
+                  {selectedBusiness.outstanding_loan_balance > 0 && (
+                    <div className="px-5 py-3 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs text-amber-950">
+                        <span className="font-semibold">Pinjaman / Kasbon Belum Kembali:</span>{' '}
+                        <span className="font-bold font-mono text-amber-900">
+                          {formatIDR(selectedBusiness.outstanding_loan_balance)}
+                        </span>
+                        <span className="block text-[11px] text-amber-800 mt-0.5">
+                          Uang usaha yang dipinjam/terpakai sementara bisa dicicil atau dilunasi kembali ke kas usaha kapan saja.
+                        </span>
+                      </div>
+                      {canEditSelected && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                          onClick={() => {
+                            setLedgerType('loan_repayment');
+                            setLedgerCategory('Kembalikan Pinjaman Usaha');
+                            setLedgerAmount(String(selectedBusiness.outstanding_loan_balance));
+                            setLedgerAccountId('');
+                            setLedgerModalOpen(true);
+                          }}
+                        >
+                          Kembalikan Pinjaman
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
                   {ledger.length === 0 ? (
                     <EmptyState
                       icon={<Wallet className="w-5 h-5" />}
@@ -1481,12 +1572,18 @@ export function BusinessesPage() {
                   ) : (
                     <div className="divide-y divide-slate-100">
                       {ledger.map((entry) => {
-                        const isPositive = entry.type === 'sale' || entry.type === 'capital_in';
+                        const isPositive =
+                          entry.type === 'sale' ||
+                          entry.type === 'capital_in' ||
+                          entry.type === 'loan_repayment';
+                        const isLoanOut = entry.type === 'owner_loan';
                         const labelMap: Record<BusinessLedgerType, string> = {
                           sale: 'Penjualan POS',
                           capital_in: 'Tambah Modal',
                           expense: 'Biaya Usaha',
                           profit_withdrawal: 'Tarik Laba',
+                          owner_loan: 'Pinjam / Kasbon',
+                          loan_repayment: 'Kembalikan Pinjaman',
                         };
                         return (
                           <div key={entry.id} className="px-5 py-3.5 flex items-center justify-between gap-4">
@@ -1495,6 +1592,8 @@ export function BusinessesPage() {
                                 className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
                                   isPositive
                                     ? 'bg-emerald-50 text-emerald-700'
+                                    : isLoanOut
+                                    ? 'bg-amber-50 text-amber-700'
                                     : 'bg-red-50 text-red-600'
                                 }`}
                               >
@@ -1510,6 +1609,7 @@ export function BusinessesPage() {
                                 </p>
                                 <p className="text-[11px] text-slate-500 truncate">
                                   {formatDateID(entry.entry_date)}
+                                  {entry.actor_name ? ` · Oleh: ${entry.actor_name}` : ''}
                                   {entry.target_account_name ? ` · Akun: ${entry.target_account_name}` : ''}
                                   {entry.notes ? ` · ${entry.notes}` : ''}
                                 </p>
@@ -1517,7 +1617,11 @@ export function BusinessesPage() {
                             </div>
                             <span
                               className={`text-xs sm:text-sm font-bold font-mono tabular-nums shrink-0 ${
-                                isPositive ? 'text-emerald-700' : 'text-red-600'
+                                isPositive
+                                  ? 'text-emerald-700'
+                                  : isLoanOut
+                                  ? 'text-amber-700'
+                                  : 'text-red-600'
                               }`}
                             >
                               {isPositive ? '+' : '-'}
@@ -1917,14 +2021,28 @@ export function BusinessesPage() {
                   onChange={(e) => setEditBizDesc(e.target.value)}
                 />
 
-                <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
-                  <Button type="button" variant="outline" onClick={() => setEditBizOpen(false)}>
-                    Batal
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setEditBizOpen(false);
+                      setDeleteBizOpen(true);
+                    }}
+                    className="text-red-600 hover:bg-red-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Hapus Usaha
                   </Button>
-                  <Button type="submit" disabled={savingEditBiz || !isValidNum || isInsufficientCash}>
-                    <Settings2 className="w-4 h-4" />
-                    {savingEditBiz ? 'Menyimpan...' : 'Simpan Perubahan'}
-                  </Button>
+                  <div className="flex items-center gap-2.5">
+                    <Button type="button" variant="outline" onClick={() => setEditBizOpen(false)}>
+                      Batal
+                    </Button>
+                    <Button type="submit" disabled={savingEditBiz || !isValidNum || isInsufficientCash}>
+                      <Settings2 className="w-4 h-4" />
+                      {savingEditBiz ? 'Menyimpan...' : 'Simpan Perubahan'}
+                    </Button>
+                  </div>
                 </div>
               </form>
             );
@@ -1932,12 +2050,62 @@ export function BusinessesPage() {
         </Modal>
       )}
 
-      {/* Modal: Mutasi Keuangan Usaha (Biaya / Modal / Tarik Laba) */}
+      {/* Modal: Konfirmasi Hapus Usaha */}
+      {selectedBusiness && (
+        <Modal
+          open={deleteBizOpen}
+          onClose={() => !deletingBiz && setDeleteBizOpen(false)}
+          title={`Hapus Usaha "${selectedBusiness.name}"?`}
+          description="Tindakan ini akan menghapus unit usaha beserta seluruh produk, order POS, buku kas usaha, dan catatan perubahannya secara permanen."
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-1.5">
+              <div className="flex justify-between">
+                <span>Nama Usaha</span>
+                <strong className="font-semibold">{selectedBusiness.name}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>Saldo Kas Usaha Tercatat</span>
+                <strong className="font-mono">{formatIDR(selectedBusiness.cash_balance)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>Produk Aktif</span>
+                <strong className="font-mono">{selectedBusiness.products_count} produk</strong>
+              </div>
+              <p className="text-[11px] text-red-800 pt-1.5 border-t border-red-200/80">
+                Riwayat transaksi pada rekening bank/dompet rumah tangga yang sudah pernah dicatat tidak akan ikut terhapus.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={deletingBiz}
+                onClick={() => setDeleteBizOpen(false)}
+              >
+                Batal
+              </Button>
+              <Button
+                type="button"
+                disabled={deletingBiz}
+                onClick={handleDeleteBusiness}
+                className="bg-red-600 hover:bg-red-700 text-white border-red-600"
+              >
+                <Trash2 className="w-4 h-4" />
+                {deletingBiz ? 'Menghapus...' : 'Ya, Hapus Permanen'}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal: Mutasi Keuangan Usaha (Biaya / Modal / Tarik Laba / Pinjam & Kembalikan) */}
       <Modal
         open={ledgerModalOpen}
         onClose={() => setLedgerModalOpen(false)}
         title="Catat Keuangan Usaha"
-        description="Pisahkan biaya operasional, penambahan modal, atau penarikan laba usaha ke akun pribadi/keluarga."
+        description="Catat biaya usaha, tambah modal, tarik laba, atau pinjam/kembalikan dana sementara dari kas usaha."
       >
         <form onSubmit={handleSaveLedgerEntry} className="space-y-4">
           <Select
@@ -1951,14 +2119,39 @@ export function BusinessesPage() {
                   ? 'Operasional & Bahan'
                   : next === 'capital_in'
                   ? 'Tambah Modal Usaha'
+                  : next === 'owner_loan'
+                  ? 'Pinjam / Kasbon Usaha'
+                  : next === 'loan_repayment'
+                  ? 'Kembalikan Pinjaman Usaha'
                   : 'Tarik Laba Usaha'
               );
+              if (next === 'loan_repayment' && selectedBusiness && selectedBusiness.outstanding_loan_balance > 0) {
+                setLedgerAmount(String(selectedBusiness.outstanding_loan_balance));
+              }
             }}
           >
             <option value="expense">Pengeluaran Operasional / Bahan Usaha</option>
+            <option value="owner_loan">Pinjam / Kasbon dari Kas Usaha (Sementara)</option>
+            <option
+              value="loan_repayment"
+              disabled={!selectedBusiness || selectedBusiness.outstanding_loan_balance <= 0}
+            >
+              Kembalikan Pinjaman / Kasbon ke Usaha
+              {selectedBusiness && selectedBusiness.outstanding_loan_balance > 0
+                ? ` (Sisa ${formatIDR(selectedBusiness.outstanding_loan_balance)})`
+                : ' (Belum ada pinjaman)'}
+            </option>
             <option value="capital_in">Tambah Modal ke Kas Usaha</option>
             <option value="profit_withdrawal">Tarik Laba ke Akun Rumah Tangga / Pribadi</option>
           </Select>
+
+          {(ledgerType === 'owner_loan' || ledgerType === 'loan_repayment') && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              {ledgerType === 'owner_loan'
+                ? 'Cocok jika Anda meminjam dulu uang usaha atau tidak sengaja terpakai untuk kebutuhan pribadi. Saldo kas usaha otomatis berkurang dan dicatat sebagai kasbon tanpa merusak laporan laba usaha.'
+                : `Sisa kasbon usaha saat ini: ${formatIDR(selectedBusiness?.outstanding_loan_balance ?? 0)}. Saldo kas usaha akan kembali bertambah sesuai nominal yang Anda setorkan.`}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <Input
@@ -1966,6 +2159,11 @@ export function BusinessesPage() {
               type="number"
               min="1"
               step="1"
+              max={
+                ledgerType === 'loan_repayment' && selectedBusiness
+                  ? selectedBusiness.outstanding_loan_balance
+                  : undefined
+              }
               value={ledgerAmount}
               onChange={(e) => setLedgerAmount(e.target.value)}
               required
@@ -1986,17 +2184,30 @@ export function BusinessesPage() {
             required
           />
 
-          {(ledgerType === 'capital_in' || ledgerType === 'profit_withdrawal') && (
+          {(ledgerType === 'capital_in' ||
+            ledgerType === 'profit_withdrawal' ||
+            ledgerType === 'owner_loan' ||
+            ledgerType === 'loan_repayment') && (
             <Select
               label={
                 ledgerType === 'profit_withdrawal'
                   ? 'Akun Tujuan Penerima Laba (Opsional)'
+                  : ledgerType === 'owner_loan'
+                  ? 'Pindahkan Dana ke Akun Mana? (Opsional)'
+                  : ledgerType === 'loan_repayment'
+                  ? 'Ambil Pengembalian dari Akun? (Opsional)'
                   : 'Akun Sumber Modal (Opsional)'
               }
               value={ledgerAccountId}
               onChange={(e) => setLedgerAccountId(e.target.value)}
             >
-              <option value="">Tidak dihubungkan ke akun rumah tangga</option>
+              <option value="">
+                {ledgerType === 'owner_loan'
+                  ? 'Terpakai tunai / tidak masuk ke akun bank'
+                  : ledgerType === 'loan_repayment'
+                  ? 'Setor tunai pribadi (tidak potong akun)'
+                  : 'Tidak dihubungkan ke akun rumah tangga'}
+              </option>
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name} ({formatIDR(a.current_balance)})
@@ -2007,7 +2218,13 @@ export function BusinessesPage() {
 
           <Input
             label="Catatan Tambahan (Opsional)"
-            placeholder="Misal: Beli biji kopi arabika 2kg"
+            placeholder={
+              ledgerType === 'owner_loan'
+                ? 'Misal: Tidak sengaja terpakai belanja / pinjam bayar kebutuhan mendadak'
+                : ledgerType === 'loan_repayment'
+                ? 'Misal: Kembalikan uang kasbon bulan ini'
+                : 'Misal: Beli biji kopi arabika 2kg'
+            }
             value={ledgerNotes}
             onChange={(e) => setLedgerNotes(e.target.value)}
           />

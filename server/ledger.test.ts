@@ -541,4 +541,223 @@ test('updateBusinessProduct preserves uploaded image_data when internal business
   assert.ok(stored.image_data && stored.image_token);
 });
 
+test('owner_loan and loan_repayment track outstanding kasbon without distorting profit or household wealth', async () => {
+  const {
+    createBusiness,
+    createBusinessLedgerEntry,
+    hydrateBusiness,
+    listBusinessAuditLogs,
+  } = await import('./business');
+
+  const state = createDemoSeedState();
+  recalculateAllAccountBalances(state);
+
+  const biz = createBusiness(state, 1, {
+    name: 'Toko Kasbon Uji',
+    initial_capital: 2000000,
+  });
+
+  // 1) Owner loan without account_id ("terpakai tunai"): cash drops, loan rises, monthly_expense/profit unaffected
+  const loan1 = createBusinessLedgerEntry(state, 1, biz.id, {
+    type: 'owner_loan',
+    amount: 300000,
+    entry_date: '2026-11-20',
+    category: 'Kasbon Tunai',
+    notes: 'Tidak sengaja pakai uang kas untuk beli makan',
+  });
+  assert.equal(loan1.business.cash_balance, 1700000);
+  assert.equal(loan1.business.outstanding_loan_balance, 300000);
+  assert.equal(loan1.business.monthly_expense, 0);
+  assert.equal(loan1.business.monthly_profit, 0);
+
+  // Reject borrowing more than remaining business cash
+  assert.throws(
+    () =>
+      createBusinessLedgerEntry(state, 1, biz.id, {
+        type: 'owner_loan',
+        amount: 2000000,
+        entry_date: '2026-11-20',
+        category: 'Kasbon',
+      }),
+    (err: unknown) => err instanceof DomainError && err.status === 422
+  );
+
+  // 2) Owner loan transferred into household bank account conserves total_wealth
+  const summaryBeforeLinkedLoan = computeDashboardSummary(state, 1, { month: 11, year: 2026 });
+  const bcaBefore = state.accounts.find((a) => a.id === 1)!.current_balance;
+
+  const loan2 = createBusinessLedgerEntry(state, 1, biz.id, {
+    type: 'owner_loan',
+    amount: 500000,
+    entry_date: '2026-11-21',
+    category: 'Pinjam ke Rekening BCA',
+    account_id: 1,
+    notes: 'Pinjam sementara masuk rekening rumah',
+  });
+
+  assert.equal(loan2.business.cash_balance, 1200000);
+  assert.equal(loan2.business.outstanding_loan_balance, 800000);
+  assert.equal(state.accounts.find((a) => a.id === 1)!.current_balance, bcaBefore + 500000);
+  const summaryAfterLinkedLoan = computeDashboardSummary(state, 1, { month: 11, year: 2026 });
+  assert.equal(summaryAfterLinkedLoan.total_wealth, summaryBeforeLinkedLoan.total_wealth);
+  assert.equal(summaryAfterLinkedLoan.monthly_income, summaryBeforeLinkedLoan.monthly_income);
+
+  // 3) Reject over-repayment (> 800000)
+  assert.throws(
+    () =>
+      createBusinessLedgerEntry(state, 1, biz.id, {
+        type: 'loan_repayment',
+        amount: 900000,
+        entry_date: '2026-11-22',
+        category: 'Kembalikan Pinjaman',
+      }),
+    (err: unknown) => err instanceof DomainError && err.status === 422
+  );
+
+  // 4) Partial repayment without account (cash returned directly) + full repayment from household account
+  const repay1 = createBusinessLedgerEntry(state, 1, biz.id, {
+    type: 'loan_repayment',
+    amount: 300000,
+    entry_date: '2026-11-22',
+    category: 'Kembalikan Tunai',
+  });
+  assert.equal(repay1.business.cash_balance, 1500000);
+  assert.equal(repay1.business.outstanding_loan_balance, 500000);
+
+  const repay2 = createBusinessLedgerEntry(state, 1, biz.id, {
+    type: 'loan_repayment',
+    amount: 500000,
+    entry_date: '2026-11-23',
+    category: 'Pelunasan Pinjaman',
+    account_id: 1,
+  });
+  assert.equal(repay2.business.cash_balance, 2000000);
+  assert.equal(repay2.business.outstanding_loan_balance, 0);
+  assert.equal(state.accounts.find((a) => a.id === 1)!.current_balance, bcaBefore);
+
+  const hydrated = hydrateBusiness(state, biz.id, 11, 2026, 1)!;
+  assert.equal(hydrated.outstanding_loan_balance, 0);
+
+  // Reject repayment once loan is already 0
+  assert.throws(
+    () =>
+      createBusinessLedgerEntry(state, 1, biz.id, {
+        type: 'loan_repayment',
+        amount: 10000,
+        entry_date: '2026-11-24',
+        category: 'Kembalikan Pinjaman',
+      }),
+    (err: unknown) => err instanceof DomainError && err.status === 422
+  );
+
+  // Audit log captures outstanding_loan_balance & cash_balance diffs
+  const logs = listBusinessAuditLogs(state, 1, biz.id);
+  const loanLog = logs.find((l) => l.action === 'ledger_entry_created' && l.summary.includes('Pinjam / Kasbon'));
+  assert.ok(loanLog);
+  assert.ok(loanLog.changes.some((c) => c.field === 'outstanding_loan_balance'));
+  assert.ok(loanLog.changes.some((c) => c.field === 'cash_balance'));
+});
+
+test('deleteBusiness enforces write permissions, cascades business entities, preserves linked household tx, and notifies family', async () => {
+  const {
+    createBusiness,
+    createBusinessLedgerEntry,
+    createBusinessProduct,
+    createPosOrder,
+    deleteBusiness,
+  } = await import('./business');
+
+  const state = createDemoSeedState();
+  recalculateAllAccountBalances(state);
+
+  const biz = createBusiness(state, 1, {
+    name: 'Usaha Uji Hapus',
+    initial_capital: 1000000,
+    source_account_id: 1,
+  });
+  const product = createBusinessProduct(state, 1, biz.id, {
+    name: 'Produk Uji',
+    selling_price: 25000,
+    stock: 10,
+  });
+  const { order } = createPosOrder(state, 1, biz.id, {
+    items: [{ product_id: product.id, quantity: 2 }],
+    payment_method: 'cash',
+  });
+  const bcaAfterCapital = state.accounts.find((a) => a.id === 1)!.current_balance;
+  createBusinessLedgerEntry(state, 1, biz.id, {
+    type: 'profit_withdrawal',
+    amount: 50000,
+    entry_date: '2026-11-25',
+    category: 'Tarik Laba',
+    account_id: 1,
+  });
+  const bcaAfterWithdraw = state.accounts.find((a) => a.id === 1)!.current_balance;
+  assert.equal(bcaAfterWithdraw, bcaAfterCapital + 50000);
+
+  // Add viewer in same family & outsider in another family
+  const viewerId = 78;
+  state.users.push({
+    id: viewerId,
+    name: 'Viewer Uji',
+    email: 'viewer2@familyfinance.id',
+    password_hash: 'hash',
+    avatar_url: null,
+    currency: 'IDR',
+    created_at: new Date().toISOString(),
+  });
+  state.family_members.push({
+    id: 78,
+    family_id: 1,
+    user_id: viewerId,
+    role: 'viewer',
+    relationship: 'Keluarga',
+    can_view_private: false,
+    joined_at: new Date().toISOString(),
+  });
+
+  const outsiderId = 89;
+  state.users.push({
+    id: outsiderId,
+    name: 'Outsider Uji',
+    email: 'outsider2@example.com',
+    password_hash: 'hash',
+    avatar_url: null,
+    currency: 'IDR',
+    created_at: new Date().toISOString(),
+  });
+
+  // Viewer & outsider must get 403
+  assert.throws(
+    () => deleteBusiness(state, viewerId, biz.id),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
+  assert.throws(
+    () => deleteBusiness(state, outsiderId, biz.id),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
+
+  // Family member with write role (wife user 2) can delete permanently
+  deleteBusiness(state, 2, biz.id);
+
+  assert.equal(state.businesses.some((b) => b.id === biz.id), false);
+  assert.equal(state.business_products.some((p) => p.business_id === biz.id), false);
+  assert.equal(state.pos_orders.some((o) => o.business_id === biz.id), false);
+  assert.equal(state.pos_order_items.some((i) => i.pos_order_id === order.id), false);
+  assert.equal(state.business_ledger_entries.some((e) => e.business_id === biz.id), false);
+  assert.equal(state.business_audit_logs.some((l) => l.business_id === biz.id), false);
+
+  // Linked household bank balance/transactions remain intact
+  recalculateAllAccountBalances(state);
+  assert.equal(state.accounts.find((a) => a.id === 1)!.current_balance, bcaAfterWithdraw);
+
+  // Other family members receive deletion warning notification
+  assert.ok(
+    state.notifications.some(
+      (n) => n.user_id === 1 && n.type === 'warning' && n.title.includes('Usaha Uji Hapus')
+    )
+  );
+});
+
+
 

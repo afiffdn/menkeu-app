@@ -234,23 +234,13 @@ class BusinessController extends ApiController
     public function destroy(Request $request, Business $business): JsonResponse
     {
         if (! $this->pos->canEditBusiness($request->user(), $business)) {
-            return $this->error('Anda tidak memiliki izin untuk menonaktifkan usaha ini.', 403);
+            return $this->error('Anda tidak memiliki izin untuk menghapus usaha ini.', 403);
         }
 
-        if ($business->is_active) {
-            $business->update(['is_active' => false]);
-            $this->pos->recordAuditLog(
-                $business,
-                $request->user(),
-                'business_deactivated',
-                'business',
-                $business->id,
-                "Menonaktifkan unit usaha \"{$business->name}\"",
-                [['field' => 'is_active', 'label' => 'Status Usaha', 'from' => 'Aktif', 'to' => 'Nonaktif']]
-            );
-        }
+        $this->pos->notifyBusinessDeleted($business, $request->user());
+        $business->delete();
 
-        return $this->success('Usaha berhasil dinonaktifkan');
+        return $this->success('Usaha berhasil dihapus permanen');
     }
 
     public function products(Request $request, Business $business): JsonResponse
@@ -601,7 +591,7 @@ class BusinessController extends ApiController
     public function storeLedgerEntry(Request $request, Business $business): JsonResponse
     {
         $validated = $request->validate([
-            'type' => ['required', Rule::in(['capital_in', 'expense', 'profit_withdrawal'])],
+            'type' => ['required', Rule::in(['capital_in', 'expense', 'profit_withdrawal', 'owner_loan', 'loan_repayment'])],
             'amount' => ['required', 'numeric', 'gt:0'],
             'entry_date' => ['required', 'date'],
             'category' => ['required', 'string', 'max:100'],

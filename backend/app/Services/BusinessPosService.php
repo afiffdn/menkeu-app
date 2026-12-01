@@ -224,6 +224,8 @@ class BusinessPosService
             ->where('payment_status', 'pending')
             ->count();
 
+        $outstandingLoanBalance = $this->computeOutstandingLoanBalance($biz);
+
         return [
             'id' => $biz->id,
             'user_id' => $biz->user_id,
@@ -236,6 +238,7 @@ class BusinessPosService
             'currency' => $biz->currency,
             'initial_capital' => (float) $biz->initial_capital,
             'cash_balance' => (float) $biz->cash_balance,
+            'outstanding_loan_balance' => $outstandingLoanBalance,
             'qris_merchant_name' => $biz->qris_merchant_name,
             'qris_static_payload' => $biz->qris_static_payload,
             'qris_image_url' => $this->resolveQrisImageUrl($biz),
@@ -249,6 +252,42 @@ class BusinessPosService
             'created_at' => $biz->created_at?->toIso8601String(),
             'updated_at' => $biz->updated_at?->toIso8601String(),
         ];
+    }
+
+    public function computeOutstandingLoanBalance(Business $biz): float
+    {
+        $borrowed = (float) BusinessLedgerEntry::query()
+            ->where('business_id', $biz->id)
+            ->where('type', 'owner_loan')
+            ->sum('amount');
+        $repaid = (float) BusinessLedgerEntry::query()
+            ->where('business_id', $biz->id)
+            ->where('type', 'loan_repayment')
+            ->sum('amount');
+
+        return max(0.0, round($borrowed - $repaid, 2));
+    }
+
+    public function notifyBusinessDeleted(Business $biz, User $actor): void
+    {
+        $famId = $this->resolveBusinessFamilyId($biz);
+        if (! $famId) {
+            return;
+        }
+        $otherMemberIds = FamilyMember::query()
+            ->where('family_id', $famId)
+            ->where('user_id', '!=', $actor->id)
+            ->pluck('user_id');
+
+        foreach ($otherMemberIds as $memberUserId) {
+            Notification::query()->create([
+                'user_id' => $memberUserId,
+                'title' => "Usaha Dihapus: {$biz->name}",
+                'message' => "{$actor->name} menghapus unit usaha \"{$biz->name}\" beserta katalog & riwayat kasirnya.",
+                'type' => 'warning',
+                'is_read' => false,
+            ]);
+        }
     }
 
     public function serializeProduct(BusinessProduct $product): array
@@ -662,11 +701,25 @@ class BusinessPosService
             $lockedBiz = Business::query()->whereKey($business->id)->lockForUpdate()->firstOrFail();
             $type = $data['type'];
             $amount = round((float) $data['amount'], 2);
+            $prevLoan = $this->computeOutstandingLoanBalance($lockedBiz);
 
-            if (in_array($type, ['expense', 'profit_withdrawal'], true) && bccomp((string) $lockedBiz->cash_balance, (string) $amount, 2) < 0) {
+            if (in_array($type, ['expense', 'profit_withdrawal', 'owner_loan'], true) && bccomp((string) $lockedBiz->cash_balance, (string) $amount, 2) < 0) {
                 throw ValidationException::withMessages([
                     'amount' => ["Saldo kas usaha \"{$lockedBiz->name}\" tidak mencukupi."],
                 ]);
+            }
+
+            if ($type === 'loan_repayment') {
+                if ($prevLoan <= 0) {
+                    throw ValidationException::withMessages([
+                        'amount' => ['Tidak ada pinjaman/kasbon usaha yang perlu dikembalikan.'],
+                    ]);
+                }
+                if ($amount > $prevLoan) {
+                    throw ValidationException::withMessages([
+                        'amount' => ["Nominal pengembalian melebihi sisa pinjaman ({$this->formatIDRPlain($prevLoan)})."],
+                    ]);
+                }
             }
 
             $linkedTxId = null;
@@ -683,6 +736,19 @@ class BusinessPosService
                     'is_asset_allocation' => true,
                 ]);
                 $linkedTxId = $txRes['transaction']->id;
+            } elseif ($type === 'loan_repayment' && ! empty($data['account_id'])) {
+                $catId = Category::query()->where('type', 'expense')->where('name', 'Lainnya')->value('id')
+                    ?? Category::query()->where('type', 'expense')->value('id');
+                $txRes = $this->transactions->create($user, [
+                    'type' => 'expense',
+                    'category_id' => $catId,
+                    'account_id' => (int) $data['account_id'],
+                    'amount' => $amount,
+                    'transaction_date' => $data['entry_date'],
+                    'notes' => "Kembalikan pinjaman ke {$lockedBiz->name}".(! empty($data['notes']) ? " — {$data['notes']}" : ''),
+                    'is_asset_allocation' => true,
+                ]);
+                $linkedTxId = $txRes['transaction']->id;
             } elseif ($type === 'profit_withdrawal' && ! empty($data['account_id'])) {
                 $catId = Category::query()->where('type', 'income')->where('name', 'Usaha')->value('id')
                     ?? Category::query()->where('type', 'income')->value('id');
@@ -696,10 +762,23 @@ class BusinessPosService
                     'is_asset_allocation' => true,
                 ]);
                 $linkedTxId = $txRes['transaction']->id;
+            } elseif ($type === 'owner_loan' && ! empty($data['account_id'])) {
+                $catId = Category::query()->where('type', 'income')->where('name', 'Usaha')->value('id')
+                    ?? Category::query()->where('type', 'income')->value('id');
+                $txRes = $this->transactions->create($user, [
+                    'type' => 'income',
+                    'category_id' => $catId,
+                    'account_id' => (int) $data['account_id'],
+                    'amount' => $amount,
+                    'transaction_date' => $data['entry_date'],
+                    'notes' => "Pinjam/kasbon dari {$lockedBiz->name}".(! empty($data['notes']) ? " — {$data['notes']}" : ''),
+                    'is_asset_allocation' => true,
+                ]);
+                $linkedTxId = $txRes['transaction']->id;
             }
 
             $prevBalance = (float) $lockedBiz->cash_balance;
-            $lockedBiz->cash_balance = $type === 'capital_in'
+            $lockedBiz->cash_balance = in_array($type, ['capital_in', 'loan_repayment'], true)
                 ? bcadd((string) $lockedBiz->cash_balance, (string) $amount, 2)
                 : bcsub((string) $lockedBiz->cash_balance, (string) $amount, 2);
             $lockedBiz->save();
@@ -716,11 +795,27 @@ class BusinessPosService
                 'linked_transaction_id' => $linkedTxId,
             ]);
 
+            $nextLoan = $this->computeOutstandingLoanBalance($lockedBiz);
             $typeLabel = match ($type) {
                 'capital_in' => 'Tambah Modal',
                 'profit_withdrawal' => 'Tarik Laba',
+                'owner_loan' => 'Pinjam / Kasbon',
+                'loan_repayment' => 'Kembalikan Pinjaman',
                 default => 'Biaya Usaha',
             };
+            $changes = [
+                ['field' => 'type', 'label' => 'Jenis Mutasi', 'from' => null, 'to' => $typeLabel],
+                ['field' => 'amount', 'label' => 'Nominal', 'from' => null, 'to' => $this->formatIDRPlain($amount)],
+                ['field' => 'cash_balance', 'label' => 'Saldo Kas Usaha', 'from' => $this->formatIDRPlain($prevBalance), 'to' => $this->formatIDRPlain($lockedBiz->cash_balance)],
+            ];
+            if (in_array($type, ['owner_loan', 'loan_repayment'], true)) {
+                $changes[] = [
+                    'field' => 'outstanding_loan_balance',
+                    'label' => 'Sisa Kasbon Usaha',
+                    'from' => $this->formatIDRPlain($prevLoan),
+                    'to' => $this->formatIDRPlain($nextLoan),
+                ];
+            }
             $this->recordAuditLog(
                 $lockedBiz,
                 $user,
@@ -728,11 +823,7 @@ class BusinessPosService
                 'ledger',
                 $entry->id,
                 "Mencatat {$typeLabel} ({$entry->category}) sebesar {$this->formatIDRPlain($amount)}".($entry->notes ? " — {$entry->notes}" : ''),
-                [
-                    ['field' => 'type', 'label' => 'Jenis Mutasi', 'from' => null, 'to' => $typeLabel],
-                    ['field' => 'amount', 'label' => 'Nominal', 'from' => null, 'to' => $this->formatIDRPlain($amount)],
-                    ['field' => 'cash_balance', 'label' => 'Saldo Kas Usaha', 'from' => $this->formatIDRPlain($prevBalance), 'to' => $this->formatIDRPlain($lockedBiz->cash_balance)],
-                ]
+                $changes
             );
 
             return ['entry' => $entry->load(['user', 'targetAccount']), 'business' => $lockedBiz->fresh('user')];
