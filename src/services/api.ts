@@ -36,9 +36,11 @@ import type {
 function resolveApiBaseUrl(): string {
   const configured = import.meta.env.VITE_API_BASE_URL;
   if (typeof window !== 'undefined') {
-    const { hostname, port } = window.location;
-    const isIntegratedServer = port === '3000' || hostname.endsWith('.run.app');
-    if (isIntegratedServer && (!configured || configured.includes('127.0.0.1:8000') || configured.includes('localhost:8000'))) {
+    const { port } = window.location;
+    if (
+      port !== '8000' &&
+      (!configured || configured.includes('127.0.0.1:8000') || configured.includes('localhost:8000'))
+    ) {
       return '/api/v1';
     }
   }

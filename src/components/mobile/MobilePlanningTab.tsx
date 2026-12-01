@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { CheckCircle2, CreditCard, PieChart, PiggyBank, ShieldAlert } from 'lucide-react';
 import type { Bill, Budget, EmergencyFund, SavingsGoal } from '../../types/finance';
 import { formatDateID, formatIDR } from '../../utils/finance';
+import { toSafeNumber } from '../../utils/offlineQueue';
 
 export type PlanningSubSection = 'budgets' | 'savings' | 'emergency' | 'bills';
 
@@ -35,7 +36,11 @@ export function MobilePlanningTab({
     setSection(initialSection);
   }, [initialSection]);
 
-  const maskText = (val: number) => (hideBalances ? 'Rp •••••••' : formatIDR(val));
+  const safeBudgets = Array.isArray(budgets) ? budgets : [];
+  const safeSavingsGoals = Array.isArray(savingsGoals) ? savingsGoals : [];
+  const safeEmergencyFunds = Array.isArray(emergencyFunds) ? emergencyFunds : [];
+  const safeBills = Array.isArray(bills) ? bills : [];
+  const maskText = (val: unknown) => (hideBalances ? 'Rp •••••••' : formatIDR(toSafeNumber(val)));
 
   const tabs = [
     { value: 'budgets' as const, label: 'Anggaran', icon: PieChart },
@@ -60,7 +65,7 @@ export function MobilePlanningTab({
               key={tab.value}
               type="button"
               onClick={() => setSection(tab.value)}
-              className={`relative min-h-[42px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              className={`relative min-h-[44px] py-1.5 px-1 sm:px-2 rounded-lg text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 cursor-pointer transition-colors ${
                 active ? 'text-slate-900' : 'text-slate-600'
               }`}
             >
@@ -72,7 +77,7 @@ export function MobilePlanningTab({
                 />
               )}
               <Icon className="relative z-10 w-3.5 h-3.5 shrink-0" />
-              <span className="relative z-10 truncate">{tab.label}</span>
+              <span className="relative z-10 leading-tight whitespace-nowrap">{tab.label}</span>
             </button>
           );
         })}
@@ -80,49 +85,52 @@ export function MobilePlanningTab({
 
       {section === 'budgets' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {budgets.map((b) => (
-            <div
-              key={b.id}
-              className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="text-sm font-bold text-slate-900">{b.category_name}</p>
-                  <p className="text-[11px] text-slate-500 capitalize">
-                    {b.space} · {b.period === 'yearly' ? 'Tahunan' : 'Bulanan'}
-                  </p>
+          {safeBudgets.map((b) => {
+            const usagePct = toSafeNumber(b.usage_percentage);
+            return (
+              <div
+                key={b.id}
+                className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">{b.category_name}</p>
+                    <p className="text-[11px] text-slate-500 capitalize">
+                      {b.space} · {b.period === 'yearly' ? 'Tahunan' : 'Bulanan'}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-xs font-bold font-mono tabular-nums ${
+                      b.status === 'exceeded'
+                        ? 'text-rose-600'
+                        : b.status === 'warning'
+                        ? 'text-amber-600'
+                        : 'text-teal-700'
+                    }`}
+                  >
+                    {usagePct.toFixed(0)}%
+                  </span>
                 </div>
-                <span
-                  className={`text-xs font-bold font-mono tabular-nums ${
-                    b.status === 'exceeded'
-                      ? 'text-rose-600'
-                      : b.status === 'warning'
-                      ? 'text-amber-600'
-                      : 'text-teal-700'
-                  }`}
-                >
-                  {b.usage_percentage.toFixed(0)}%
-                </span>
+                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${
+                      b.status === 'exceeded'
+                        ? 'bg-rose-600'
+                        : b.status === 'warning'
+                        ? 'bg-amber-500'
+                        : 'bg-teal-600'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, usagePct))}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-xs text-slate-500 font-mono tabular-nums">
+                  <span>Terpakai: {maskText(b.spent_amount)}</span>
+                  <span>Batas: {maskText(b.amount_limit)}</span>
+                </div>
               </div>
-              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    b.status === 'exceeded'
-                      ? 'bg-rose-600'
-                      : b.status === 'warning'
-                      ? 'bg-amber-500'
-                      : 'bg-teal-600'
-                  }`}
-                  style={{ width: `${Math.min(100, b.usage_percentage)}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-xs text-slate-500 font-mono tabular-nums">
-                <span>Terpakai: {maskText(b.spent_amount)}</span>
-                <span>Batas: {maskText(b.amount_limit)}</span>
-              </div>
-            </div>
-          ))}
-          {budgets.length === 0 && (
+            );
+          })}
+          {safeBudgets.length === 0 && (
             <div className="col-span-full bg-white rounded-2xl border border-slate-200/80 py-10 text-center text-xs text-slate-500">
               Belum ada anggaran untuk periode ini.
             </div>
@@ -132,44 +140,47 @@ export function MobilePlanningTab({
 
       {section === 'savings' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {savingsGoals.map((goal) => (
-            <div
-              key={goal.id}
-              className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-900 truncate">{goal.name}</p>
-                  <p className="text-xs text-slate-500">
-                    Target {formatDateID(goal.target_date)} · {goal.space}
-                  </p>
+          {safeSavingsGoals.map((goal) => {
+            const progressPct = toSafeNumber(goal.progress_percentage);
+            return (
+              <div
+                key={goal.id}
+                className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-900 truncate">{goal.name}</p>
+                    <p className="text-xs text-slate-500">
+                      Target {formatDateID(goal.target_date)} · {goal.space}
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold font-mono tabular-nums text-teal-700">
+                    {progressPct.toFixed(0)}%
+                  </span>
                 </div>
-                <span className="text-xs font-bold font-mono tabular-nums text-teal-700">
-                  {goal.progress_percentage.toFixed(0)}%
-                </span>
+                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-teal-600 transition-all duration-300"
+                    style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-xs font-mono tabular-nums text-slate-600">
+                    {maskText(goal.current_amount)} / {maskText(goal.target_amount)}
+                  </span>
+                  <motion.button
+                    whileTap={{ scale: 0.95 }}
+                    type="button"
+                    onClick={() => onContributeGoal(goal)}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 cursor-pointer"
+                  >
+                    Setor
+                  </motion.button>
+                </div>
               </div>
-              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-teal-600 transition-all duration-300"
-                  style={{ width: `${Math.min(100, goal.progress_percentage)}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-xs font-mono tabular-nums text-slate-600">
-                  {maskText(goal.current_amount)} / {maskText(goal.target_amount)}
-                </span>
-                <motion.button
-                  whileTap={{ scale: 0.95 }}
-                  type="button"
-                  onClick={() => onContributeGoal(goal)}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 cursor-pointer"
-                >
-                  Setor
-                </motion.button>
-              </div>
-            </div>
-          ))}
-          {savingsGoals.length === 0 && (
+            );
+          })}
+          {safeSavingsGoals.length === 0 && (
             <div className="col-span-full bg-white rounded-2xl border border-slate-200/80 py-10 text-center text-xs text-slate-500">
               Belum ada target tabungan terdaftar.
             </div>
@@ -179,44 +190,47 @@ export function MobilePlanningTab({
 
       {section === 'emergency' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {emergencyFunds.map((fund) => (
-            <div
-              key={fund.id}
-              className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-bold text-slate-900">{fund.name}</p>
-                  <p className="text-xs text-slate-500 capitalize">
-                    Ruang {fund.space} · Kurang {maskText(fund.shortfall_amount)}
-                  </p>
+          {safeEmergencyFunds.map((fund) => {
+            const progressPct = toSafeNumber(fund.progress_percentage);
+            return (
+              <div
+                key={fund.id}
+                className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">{fund.name}</p>
+                    <p className="text-xs text-slate-500 capitalize">
+                      Ruang {fund.space} · Kurang {maskText(fund.shortfall_amount)}
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold font-mono tabular-nums text-teal-700">
+                    {progressPct.toFixed(0)}%
+                  </span>
                 </div>
-                <span className="text-xs font-bold font-mono tabular-nums text-teal-700">
-                  {fund.progress_percentage.toFixed(0)}%
-                </span>
+                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-emerald-600"
+                    style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-xs font-mono tabular-nums text-slate-600">
+                    {maskText(fund.current_amount)} / {maskText(fund.target_amount)}
+                  </span>
+                  <motion.button
+                    whileTap={{ scale: 0.95 }}
+                    type="button"
+                    onClick={() => onTransactEmergency(fund)}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                  >
+                    Setor / Pakai
+                  </motion.button>
+                </div>
               </div>
-              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-emerald-600"
-                  style={{ width: `${Math.min(100, fund.progress_percentage)}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-xs font-mono tabular-nums text-slate-600">
-                  {maskText(fund.current_amount)} / {maskText(fund.target_amount)}
-                </span>
-                <motion.button
-                  whileTap={{ scale: 0.95 }}
-                  type="button"
-                  onClick={() => onTransactEmergency(fund)}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
-                >
-                  Setor / Pakai
-                </motion.button>
-              </div>
-            </div>
-          ))}
-          {emergencyFunds.length === 0 && (
+            );
+          })}
+          {safeEmergencyFunds.length === 0 && (
             <div className="col-span-full bg-white rounded-2xl border border-slate-200/80 py-10 text-center text-xs text-slate-500">
               Belum ada pos dana darurat.
             </div>
@@ -226,7 +240,7 @@ export function MobilePlanningTab({
 
       {section === 'bills' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {bills.map((bill) => {
+          {safeBills.map((bill) => {
             const isPaid = bill.status === 'paid';
             return (
               <div
@@ -257,7 +271,7 @@ export function MobilePlanningTab({
               </div>
             );
           })}
-          {bills.length === 0 && (
+          {safeBills.length === 0 && (
             <div className="col-span-full bg-white rounded-2xl border border-slate-200/80 py-10 text-center text-xs text-slate-500">
               Belum ada jadwal tagihan.
             </div>

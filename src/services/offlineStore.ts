@@ -1,6 +1,6 @@
 import type { Family, User } from '../types/finance';
 import {
-  createEmptyMobileSnapshot,
+  normalizeMobileSnapshot,
   type MobileDataSnapshot,
   type OfflineSyncOperation,
 } from '../utils/offlineQueue';
@@ -112,8 +112,8 @@ export const offlineStore = {
     await idbSet(snapshotKey(userId), snapshot);
   },
   async loadSnapshot(userId: number): Promise<MobileDataSnapshot> {
-    const found = await idbGet<MobileDataSnapshot>(snapshotKey(userId));
-    return found ?? createEmptyMobileSnapshot();
+    const found = await idbGet<Partial<MobileDataSnapshot>>(snapshotKey(userId));
+    return normalizeMobileSnapshot(found);
   },
 
   async saveQueue(userId: number, ops: OfflineSyncOperation[]): Promise<void> {

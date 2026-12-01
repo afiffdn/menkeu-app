@@ -169,8 +169,8 @@ export function InvestmentsPage() {
     setError(null);
     try {
       const [list, accs] = await Promise.all([investmentsApi.list(), accountsApi.list('all')]);
-      setInvestments(list);
-      setAccounts(accs.filter((a) => a.is_active));
+      setInvestments(Array.isArray(list) ? list : []);
+      setAccounts(Array.isArray(accs) ? accs.filter((a) => a.is_active) : []);
     } catch (err) {
       setError(extractApiError(err));
     } finally {
@@ -348,9 +348,9 @@ export function InvestmentsPage() {
                   <div className="min-w-0">
                     <p className="text-slate-500">Kepemilikan</p>
                     <p className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5 break-words">
-                      {formatNumberID(unitsNum, 8)} {inv.unit_label}
+                      {formatNumberID(unitsNum, 8)} {inv.unit_label || 'unit'}
                     </p>
-                    {inv.type === 'stock' && inv.unit_label.toLowerCase() === 'lembar' && formatSharesWithLots(unitsNum) && (
+                    {inv.type === 'stock' && (inv.unit_label || 'unit').toLowerCase() === 'lembar' && formatSharesWithLots(unitsNum) && (
                       <p className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
                         ({formatSharesWithLots(unitsNum)})
                       </p>

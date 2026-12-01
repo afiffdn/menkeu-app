@@ -42,6 +42,7 @@ import { MobileHomeTab, type MobileTabKey } from '../components/mobile/MobileHom
 import { MobilePlanningTab, type PlanningSubSection } from '../components/mobile/MobilePlanningTab';
 import { MobileQuickTxSheet } from '../components/mobile/MobileQuickTxSheet';
 import { MobileTransactionsTab } from '../components/mobile/MobileTransactionsTab';
+import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 
 function makeIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -166,7 +167,7 @@ export function MobileAppPage() {
     e.preventDefault();
     const u = Number(newInvUnits);
     const p = Number(newInvPrice);
-    if (!newInvName.trim() || !newInvPlatform.trim() || u <= 0 || p <= 0) return;
+    if (!newInvName.trim() || !newInvPlatform.trim() || !Number.isFinite(u) || u <= 0 || !Number.isFinite(p) || p <= 0) return;
     setCreatingInv(true);
     try {
       await investmentsApi.create({
@@ -396,13 +397,12 @@ export function MobileAppPage() {
             Menyiapkan ruang kerja Family Finance Mobile...
           </div>
         ) : (
-          <AnimatePresence mode="wait">
+          <ErrorBoundary resetKey={activeTab} title="Tampilan halaman gagal dimuat">
             <motion.div
               key={activeTab}
-              initial={{ opacity: 0, y: 8 }}
+              initial={{ opacity: 0.92, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
             >
               {activeTab === 'home' && (
                 <MobileHomeTab
@@ -485,7 +485,7 @@ export function MobileAppPage() {
                 />
               )}
             </motion.div>
-          </AnimatePresence>
+          </ErrorBoundary>
         )}
       </main>
 

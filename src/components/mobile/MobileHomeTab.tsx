@@ -14,7 +14,7 @@ import {
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
 import type { Bill, SpaceType, TransactionType } from '../../types/finance';
 import { formatDateID, formatIDR } from '../../utils/finance';
-import type { MobileDataSnapshot } from '../../utils/offlineQueue';
+import { toSafeNumber, type MobileDataSnapshot } from '../../utils/offlineQueue';
 import { ParallaxWealthHero } from './ParallaxWealthHero';
 import type { MotionValue } from 'motion/react';
 
@@ -59,11 +59,11 @@ export function MobileHomeTab({
   onNavigateTab,
   onPayBill,
 }: MobileHomeTabProps) {
-  const { summary, cashFlow, budgets, bills, transactions } = snapshot;
-  const recentTx = transactions.slice(0, 5);
-  const activeBills = bills.filter((b) => b.status !== 'paid').slice(0, 3);
-  const topBudgets = budgets.slice(0, 3);
-  const maskText = (val: number) => (hideBalances ? 'Rp •••••••' : formatIDR(val));
+  const { summary, cashFlow = [], budgets = [], bills = [], transactions = [] } = snapshot;
+  const recentTx = Array.isArray(transactions) ? transactions.slice(0, 5) : [];
+  const activeBills = Array.isArray(bills) ? bills.filter((b) => b.status !== 'paid').slice(0, 3) : [];
+  const topBudgets = Array.isArray(budgets) ? budgets.slice(0, 3) : [];
+  const maskText = (val: unknown) => (hideBalances ? 'Rp •••••••' : formatIDR(toSafeNumber(val)));
 
   const quickActions = [
     {
@@ -387,7 +387,7 @@ export function MobileHomeTab({
                             ? 'bg-amber-500'
                             : 'bg-teal-600'
                         }`}
-                        style={{ width: `${Math.min(100, b.usage_percentage)}%` }}
+                        style={{ width: `${Math.max(0, Math.min(100, toSafeNumber(b.usage_percentage)))}%` }}
                       />
                     </div>
                   </div>

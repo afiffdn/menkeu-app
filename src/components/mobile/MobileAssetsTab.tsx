@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Banknote, Coins, Landmark, Plus, Smartphone, TrendingUp, Wallet } from 'lucide-react';
 import type { Account, Investment } from '../../types/finance';
 import { formatIDR } from '../../utils/finance';
+import { toSafeNumber } from '../../utils/offlineQueue';
 
 interface MobileAssetsTabProps {
   accounts: Account[];
@@ -37,11 +38,17 @@ export function MobileAssetsTab({
 }: MobileAssetsTabProps) {
   const [section, setSection] = useState<'accounts' | 'investments'>(initialSection);
 
-  const totalAccounts = accounts.reduce((s, a) => s + a.current_balance, 0);
-  const totalInvValue = investments.reduce((s, i) => s + i.current_value, 0);
-  const totalInvCost = investments.reduce((s, i) => s + i.total_cost, 0);
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
+
+  const safeAccounts = Array.isArray(accounts) ? accounts : [];
+  const safeInvestments = Array.isArray(investments) ? investments : [];
+  const totalAccounts = safeAccounts.reduce((s, a) => s + toSafeNumber(a.current_balance), 0);
+  const totalInvValue = safeInvestments.reduce((s, i) => s + toSafeNumber(i.current_value), 0);
+  const totalInvCost = safeInvestments.reduce((s, i) => s + toSafeNumber(i.total_cost), 0);
   const totalProfit = totalInvValue - totalInvCost;
-  const maskText = (val: number) => (hideBalances ? 'Rp •••••••' : formatIDR(val));
+  const maskText = (val: unknown) => (hideBalances ? 'Rp •••••••' : formatIDR(toSafeNumber(val)));
 
   return (
     <div className="space-y-4">
@@ -68,8 +75,8 @@ export function MobileAssetsTab({
       {/* Segmented Switcher */}
       <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-200/70">
         {[
-          { value: 'accounts' as const, label: `Rekening & Dompet (${accounts.length})` },
-          { value: 'investments' as const, label: `Investasi (${investments.length})` },
+          { value: 'accounts' as const, label: `Rekening & Dompet (${safeAccounts.length})` },
+          { value: 'investments' as const, label: `Investasi (${safeInvestments.length})` },
         ].map((opt) => {
           const active = section === opt.value;
           return (
@@ -96,7 +103,7 @@ export function MobileAssetsTab({
 
       {section === 'accounts' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {accounts.map((acc) => {
+          {safeAccounts.map((acc) => {
             const Icon = ACCOUNT_ICON[acc.type] ?? Wallet;
             return (
               <motion.div
@@ -122,7 +129,7 @@ export function MobileAssetsTab({
               </motion.div>
             );
           })}
-          {accounts.length === 0 && (
+          {safeAccounts.length === 0 && (
             <div className="col-span-full bg-white rounded-2xl border border-slate-200/80 py-10 text-center text-xs text-slate-500">
               Belum ada rekening keuangan terdaftar.
             </div>
@@ -157,8 +164,12 @@ export function MobileAssetsTab({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {investments.map((inv) => {
-              const positive = inv.profit_loss >= 0;
+            {safeInvestments.map((inv) => {
+              const unitsNum = toSafeNumber(inv.units);
+              const profitLossNum = toSafeNumber(inv.profit_loss);
+              const profitLossPctNum = toSafeNumber(inv.profit_loss_percentage);
+              const marketPriceNum = toSafeNumber(inv.current_market_price);
+              const positive = profitLossNum >= 0;
               return (
                 <div
                   key={inv.id}
@@ -168,7 +179,7 @@ export function MobileAssetsTab({
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-slate-900 truncate">{inv.name}</p>
                       <p className="text-xs text-slate-500 truncate">
-                        {inv.platform} · {inv.units.toFixed(4)} {inv.unit_label}
+                        {inv.platform} · {unitsNum.toFixed(4)} {inv.unit_label || 'unit'}
                       </p>
                     </div>
                     <div className="text-right shrink-0">
@@ -177,13 +188,13 @@ export function MobileAssetsTab({
                       </p>
                       <p className={`text-[11px] font-semibold font-mono tabular-nums ${positive ? 'text-emerald-700' : 'text-rose-600'}`}>
                         {positive ? '+' : ''}
-                        {inv.profit_loss_percentage.toFixed(2)}%
+                        {profitLossPctNum.toFixed(2)}%
                       </p>
                     </div>
                   </div>
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                     <span className="text-slate-500 font-mono tabular-nums">
-                      NAB/Unit: {formatIDR(inv.current_market_price)}
+                      NAB/Unit: {formatIDR(marketPriceNum)}
                     </span>
                     <motion.button
                       whileTap={{ scale: 0.95 }}
@@ -197,7 +208,7 @@ export function MobileAssetsTab({
                 </div>
               );
             })}
-            {investments.length === 0 && (
+            {safeInvestments.length === 0 && (
               <div className="col-span-full bg-white rounded-2xl border border-slate-200/80 py-10 text-center text-xs text-slate-500">
                 Belum ada portofolio investasi tercatat.
               </div>

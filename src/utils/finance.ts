@@ -116,11 +116,15 @@ export function formatDateTimeID(dateStr: string | null | undefined): string {
   }).format(date);
 }
 
-export function formatNumberID(value: number, maxDecimals = 4): string {
+export function formatNumberID(value: number | string | null | undefined, maxDecimals = 4): string {
+  const numeric = typeof value === 'string' ? Number(value) : Number(value ?? 0);
+  if (!Number.isFinite(numeric)) {
+    return '0';
+  }
   return new Intl.NumberFormat('id-ID', {
     minimumFractionDigits: 0,
     maximumFractionDigits: maxDecimals,
-  }).format(value);
+  }).format(numeric);
 }
 
 export function getSpaceLabel(space: SpaceType): string {

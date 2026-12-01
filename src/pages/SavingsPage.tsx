@@ -63,8 +63,8 @@ export function SavingsPage() {
     setError(null);
     try {
       const [gList, accs] = await Promise.all([savingsApi.list(), accountsApi.list('all')]);
-      setGoals(gList);
-      setAccounts(accs.filter((a) => a.is_active));
+      setGoals(Array.isArray(gList) ? gList : []);
+      setAccounts(Array.isArray(accs) ? accs.filter((a) => a.is_active) : []);
     } catch (err) {
       setError(extractApiError(err));
     } finally {
@@ -114,8 +114,8 @@ export function SavingsPage() {
     }
   };
 
-  const totalTarget = goals.reduce((s, g) => s + g.target_amount, 0);
-  const totalSaved = goals.reduce((s, g) => s + g.current_amount, 0);
+  const totalTarget = goals.reduce((s, g) => s + Number(g.target_amount || 0), 0);
+  const totalSaved = goals.reduce((s, g) => s + Number(g.current_amount || 0), 0);
 
   return (
     <div className="space-y-6">
@@ -172,7 +172,7 @@ export function SavingsPage() {
                   )}
                 </div>
                 <span className="text-xs font-mono font-semibold text-emerald-700">
-                  {goal.progress_percentage}%
+                  {Number(goal.progress_percentage || 0)}%
                 </span>
               </div>
 
@@ -180,12 +180,12 @@ export function SavingsPage() {
                 <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-emerald-600 rounded-full transition-all"
-                    style={{ width: `${goal.progress_percentage}%` }}
+                    style={{ width: `${Math.max(0, Math.min(100, Number(goal.progress_percentage || 0)))}%` }}
                   />
                 </div>
                 <div className="flex justify-between text-xs font-mono tabular-nums">
-                  <span className="font-semibold text-slate-900">{formatIDR(goal.current_amount)}</span>
-                  <span className="text-slate-500">Target {formatIDR(goal.target_amount)}</span>
+                  <span className="font-semibold text-slate-900">{formatIDR(Number(goal.current_amount || 0))}</span>
+                  <span className="text-slate-500">Target {formatIDR(Number(goal.target_amount || 0))}</span>
                 </div>
               </div>
 

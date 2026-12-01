@@ -249,7 +249,7 @@ export function InvestmentTxSheet({ investment, accounts, isOnline, onClose, onS
     if (!investment) return;
     setTxType('buy');
     setUnits('');
-    setPricePerUnit(String(investment.current_market_price));
+    setPricePerUnit(String(Number(investment.current_market_price ?? 0) || ''));
     setAccountId(accounts[0] ? String(accounts[0].id) : '');
     setDate(getTodayISO());
     setNotes('');

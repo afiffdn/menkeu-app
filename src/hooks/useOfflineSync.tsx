@@ -18,6 +18,7 @@ import {
   applyOfflineOpsToSnapshot,
   createEmptyMobileSnapshot,
   isNetworkOfflineError,
+  normalizeMobileSnapshot,
   replayOfflineQueue,
   type MobileDataSnapshot,
   type OfflineOpPayload,
@@ -120,13 +121,13 @@ export function useOfflineSync(filters: DashboardFilters) {
         familyApi.list(),
       ]);
 
-      const nextSnapshot: MobileDataSnapshot = {
+      const nextSnapshot = normalizeMobileSnapshot({
         summary,
         cashFlow,
         expenseCategories,
         accounts,
         categories,
-        transactions: txRes.items,
+        transactions: txRes?.items ?? [],
         budgets,
         savingsGoals,
         emergencyFunds,
@@ -134,7 +135,7 @@ export function useOfflineSync(filters: DashboardFilters) {
         bills,
         families,
         lastSyncedAt: new Date().toISOString(),
-      };
+      });
 
       setBaseSnapshot(nextSnapshot);
       await offlineStore.saveSnapshot(userId, nextSnapshot);

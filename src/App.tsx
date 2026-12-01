@@ -21,6 +21,7 @@ import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { SavingsPage } from './pages/SavingsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
 
 function LoginRedirectFallback() {
   const location = useLocation();
@@ -97,7 +98,9 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <AuthProvider>
         <BrowserRouter>
-          <AppRoutes />
+          <ErrorBoundary>
+            <AppRoutes />
+          </ErrorBoundary>
         </BrowserRouter>
       </AuthProvider>
     </MotionConfig>

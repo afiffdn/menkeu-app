@@ -123,6 +123,128 @@ export function createEmptyMobileSnapshot(): MobileDataSnapshot {
   };
 }
 
+export function toSafeNumber(val: unknown, fallback = 0): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : fallback;
+  }
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  return fallback;
+}
+
+export function normalizeMobileSnapshot(raw?: Partial<MobileDataSnapshot> | null): MobileDataSnapshot {
+  const empty = createEmptyMobileSnapshot();
+  if (!raw || typeof raw !== 'object') return empty;
+
+  const accounts = Array.isArray(raw.accounts)
+    ? raw.accounts.map((a) => ({
+        ...a,
+        initial_balance: toSafeNumber(a.initial_balance),
+        current_balance: toSafeNumber(a.current_balance),
+      }))
+    : [];
+
+  const investments = Array.isArray(raw.investments)
+    ? raw.investments.map((inv) => ({
+        ...inv,
+        units: toSafeNumber(inv.units),
+        unit_label: inv.unit_label || 'unit',
+        buy_price_per_unit: toSafeNumber(inv.buy_price_per_unit),
+        total_cost: toSafeNumber(inv.total_cost),
+        current_market_price: toSafeNumber(inv.current_market_price),
+        current_value: toSafeNumber(inv.current_value),
+        profit_loss: toSafeNumber(inv.profit_loss),
+        profit_loss_percentage: toSafeNumber(inv.profit_loss_percentage),
+      }))
+    : [];
+
+  const savingsGoals = Array.isArray(raw.savingsGoals)
+    ? raw.savingsGoals.map((g) => ({
+        ...g,
+        target_amount: toSafeNumber(g.target_amount),
+        current_amount: toSafeNumber(g.current_amount),
+        progress_percentage: toSafeNumber(g.progress_percentage),
+        contributions: Array.isArray(g.contributions) ? g.contributions : [],
+      }))
+    : [];
+
+  const emergencyFunds = Array.isArray(raw.emergencyFunds)
+    ? raw.emergencyFunds.map((f) => ({
+        ...f,
+        target_amount: toSafeNumber(f.target_amount),
+        current_amount: toSafeNumber(f.current_amount),
+        shortfall_amount: toSafeNumber(f.shortfall_amount),
+        progress_percentage: toSafeNumber(f.progress_percentage),
+      }))
+    : [];
+
+  const budgets = Array.isArray(raw.budgets)
+    ? raw.budgets.map((b) => ({
+        ...b,
+        amount_limit: toSafeNumber(b.amount_limit),
+        spent_amount: toSafeNumber(b.spent_amount),
+        remaining_amount: toSafeNumber(b.remaining_amount),
+        usage_percentage: toSafeNumber(b.usage_percentage),
+      }))
+    : [];
+
+  const bills = Array.isArray(raw.bills)
+    ? raw.bills.map((bill) => ({
+        ...bill,
+        amount: toSafeNumber(bill.amount),
+      }))
+    : [];
+
+  const transactions = Array.isArray(raw.transactions)
+    ? raw.transactions.map((tx) => ({
+        ...tx,
+        amount: toSafeNumber(tx.amount),
+        reference_code: tx.reference_code || '',
+        account_name: tx.account_name || 'Rekening',
+      }))
+    : [];
+
+  const summary =
+    raw.summary && typeof raw.summary === 'object'
+      ? {
+          ...raw.summary,
+          total_balance: toSafeNumber(raw.summary.total_balance),
+          monthly_income: toSafeNumber(raw.summary.monthly_income),
+          monthly_expense: toSafeNumber(raw.summary.monthly_expense),
+          monthly_net: toSafeNumber(raw.summary.monthly_net),
+          total_savings: toSafeNumber(raw.summary.total_savings),
+          total_emergency_fund: toSafeNumber(raw.summary.total_emergency_fund),
+          total_investment_value: toSafeNumber(raw.summary.total_investment_value),
+          total_net_worth: toSafeNumber(raw.summary.total_net_worth),
+          total_business_balance: toSafeNumber(raw.summary.total_business_balance),
+          total_wealth: toSafeNumber(raw.summary.total_wealth),
+          budgets: Array.isArray(raw.summary.budgets) ? raw.summary.budgets : [],
+          recent_transactions: Array.isArray(raw.summary.recent_transactions) ? raw.summary.recent_transactions : [],
+          upcoming_bills: Array.isArray(raw.summary.upcoming_bills) ? raw.summary.upcoming_bills : [],
+          savings_goals: Array.isArray(raw.summary.savings_goals) ? raw.summary.savings_goals : [],
+          emergency_fund: raw.summary.emergency_fund ?? null,
+        }
+      : null;
+
+  return {
+    summary,
+    cashFlow: Array.isArray(raw.cashFlow) ? raw.cashFlow : [],
+    expenseCategories: Array.isArray(raw.expenseCategories) ? raw.expenseCategories : [],
+    accounts,
+    categories: Array.isArray(raw.categories) ? raw.categories : [],
+    transactions,
+    budgets,
+    savingsGoals,
+    emergencyFunds,
+    investments,
+    bills,
+    families: Array.isArray(raw.families) ? raw.families : [],
+    lastSyncedAt: typeof raw.lastSyncedAt === 'string' ? raw.lastSyncedAt : null,
+  };
+}
+
 export function isNetworkOfflineError(err: unknown): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return true;

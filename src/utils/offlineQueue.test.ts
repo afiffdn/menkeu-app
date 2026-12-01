@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applyOfflineOpsToSnapshot,
   createEmptyMobileSnapshot,
+  normalizeMobileSnapshot,
   replayOfflineQueue,
   type MobileDataSnapshot,
   type OfflineSyncOperation,
@@ -223,3 +224,66 @@ test('replayOfflineQueue syncs FIFO items, keeps 4xx failures inspectable, and h
   assert.equal(res.remainingOps[1].localId, 'op-3');
   assert.equal(res.remainingOps[1].status, 'pending');
 });
+
+test('normalizeMobileSnapshot coerces decimal strings and guards missing arrays without throwing', () => {
+  const partialRaw = {
+    investments: [
+      {
+        id: 7,
+        family_id: 1,
+        user_id: 1,
+        owner_name: 'Andi',
+        name: 'Reksa Dana Pasar Uang',
+        platform: 'Bibit',
+        type: 'mutual_fund',
+        purchase_date: '2026-11-30',
+        units: '15.1392' as unknown as number,
+        unit_label: null as unknown as string,
+        buy_price_per_unit: '1321.07' as unknown as number,
+        total_cost: '20000' as unknown as number,
+        current_market_price: '1322.33' as unknown as number,
+        current_value: '20019' as unknown as number,
+        profit_loss: '19' as unknown as number,
+        profit_loss_percentage: '0.10' as unknown as number,
+        space: 'keluarga',
+      },
+    ],
+    savingsGoals: [
+      {
+        id: 3,
+        family_id: 1,
+        user_id: 1,
+        owner_name: 'Andi',
+        account_id: null,
+        account_name: null,
+        name: 'Pendidikan Anak',
+        target_amount: '10000000' as unknown as number,
+        current_amount: '2500000' as unknown as number,
+        progress_percentage: '25' as unknown as number,
+        start_date: '2026-01-01',
+        target_date: '2027-01-01',
+        space: 'keluarga',
+        status: 'active',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ],
+    // Intentionally omit accounts, budgets, bills, summary, etc. to simulate legacy partial cache
+  } as Partial<MobileDataSnapshot>;
+
+  const normalized = normalizeMobileSnapshot(partialRaw);
+
+  assert.deepEqual(normalized.accounts, []);
+  assert.deepEqual(normalized.budgets, []);
+  assert.deepEqual(normalized.bills, []);
+  assert.equal(normalized.summary, null);
+
+  assert.equal(normalized.investments[0].units, 15.1392);
+  assert.equal(normalized.investments[0].units.toFixed(4), '15.1392');
+  assert.equal(normalized.investments[0].profit_loss_percentage.toFixed(2), '0.10');
+  assert.equal(normalized.investments[0].unit_label, 'unit');
+
+  assert.equal(normalized.savingsGoals[0].target_amount, 10000000);
+  assert.equal(normalized.savingsGoals[0].progress_percentage.toFixed(0), '25');
+  assert.deepEqual(normalized.savingsGoals[0].contributions, []);
+});
+
