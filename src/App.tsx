@@ -15,6 +15,7 @@ import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { InvestmentsPage } from './pages/InvestmentsPage';
 import { LoginPage } from './pages/LoginPage';
 import { MobileAppPage } from './pages/MobileAppPage';
+import { PosAppPage } from './pages/PosAppPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
@@ -24,13 +25,17 @@ import { TransactionsPage } from './pages/TransactionsPage';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 
 function LoginRedirectFallback() {
+  const { isPosOnly } = useAuth();
   const location = useLocation();
+  if (isPosOnly) {
+    return <Navigate to="/pos" replace />;
+  }
   const isStandalone =
     typeof window !== 'undefined' &&
     (window.matchMedia?.('(display-mode: standalone)').matches ||
       Boolean((window.navigator as { standalone?: boolean }).standalone));
   const fromPath = (location.state as { from?: string } | null)?.from;
-  const target = fromPath === '/mobile' || isStandalone ? '/mobile' : '/';
+  const target = fromPath === '/mobile' || isStandalone ? '/mobile' : fromPath === '/pos' ? '/pos' : '/';
   return <Navigate to={target} replace />;
 }
 
@@ -40,7 +45,7 @@ function UnauthenticatedRedirect() {
 }
 
 function AppRoutes() {
-  const { user, loading } = useAuth();
+  const { user, loading, isPosOnly } = useAuth();
 
   if (loading) {
     return (
@@ -62,6 +67,15 @@ function AppRoutes() {
     );
   }
 
+  if (isPosOnly) {
+    return (
+      <Routes>
+        <Route path="/pos" element={<PosAppPage />} />
+        <Route path="*" element={<Navigate to="/pos" replace />} />
+      </Routes>
+    );
+  }
+
   return (
     <PeriodProvider key={user.id}>
       <Routes>
@@ -71,6 +85,7 @@ function AppRoutes() {
         <Route path="/reset-password" element={<Navigate to="/" replace />} />
 
         <Route path="/mobile" element={<MobileAppPage />} />
+        <Route path="/pos" element={<PosAppPage />} />
 
         <Route element={<DashboardLayout />}>
           <Route path="/" element={<DashboardPage />} />

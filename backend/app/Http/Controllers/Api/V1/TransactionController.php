@@ -18,7 +18,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
-use Laravel\Sanctum\PersonalAccessToken;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class TransactionController extends ApiController
@@ -144,10 +143,7 @@ class TransactionController extends ApiController
 
     public function downloadAttachment(Request $request, Attachment $attachment): StreamedResponse|JsonResponse
     {
-        $user = $this->resolveRequestUser($request);
-        if (! $user) {
-            return $this->error('Unauthenticated.', 401);
-        }
+        $user = $request->user();
 
         if ((int) $attachment->user_id !== (int) $user->id) {
             $linkedTx = Transaction::query()->where('attachment_id', $attachment->id)->first();
@@ -170,10 +166,7 @@ class TransactionController extends ApiController
 
     public function export(Request $request): Response|JsonResponse
     {
-        $user = $this->resolveRequestUser($request);
-        if (! $user) {
-            return $this->error('Unauthenticated.', 401);
-        }
+        $user = $request->user();
 
         $format = $request->query('format', 'csv');
         $space = $request->query('space', 'all');
@@ -240,21 +233,5 @@ class TransactionController extends ApiController
         }
 
         return $cleaned;
-    }
-
-    private function resolveRequestUser(Request $request): ?User
-    {
-        if ($request->user()) {
-            return $request->user();
-        }
-
-        $token = $request->bearerToken();
-        if (! $token) {
-            return null;
-        }
-
-        $accessToken = PersonalAccessToken::findToken((string) $token);
-
-        return $accessToken?->tokenable instanceof User ? $accessToken->tokenable : null;
     }
 }

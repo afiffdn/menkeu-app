@@ -2,16 +2,17 @@
 
 namespace App\Services;
 
+use App\Models\Account;
 use App\Models\Business;
 use App\Models\BusinessAuditLog;
 use App\Models\BusinessLedgerEntry;
 use App\Models\BusinessProduct;
 use App\Models\Category;
 use App\Models\FamilyMember;
-use App\Models\Notification;
 use App\Models\PosOrder;
 use App\Models\PosOrderItem;
 use App\Models\User;
+use App\Policies\FinancialRecordPolicy;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -22,6 +23,7 @@ class BusinessPosService
     public function __construct(
         private readonly QrisService $qris,
         private readonly TransactionService $transactions,
+        private readonly FinancialRecordPolicy $policy,
     ) {}
 
     public function formatIDRPlain(float|int|string $amount): string
@@ -42,70 +44,17 @@ class BusinessPosService
 
     public function canViewBusiness(User $user, Business $biz): bool
     {
-        if ((int) $biz->user_id === (int) $user->id) {
-            return true;
-        }
-
-        $famId = $this->resolveBusinessFamilyId($biz);
-        if (! $famId) {
-            return false;
-        }
-
-        return FamilyMember::query()
-            ->where('family_id', $famId)
-            ->where('user_id', $user->id)
-            ->exists();
+        return (int) $biz->user_id === (int) $user->id;
     }
 
     public function canEditBusiness(User $user, Business $biz): bool
     {
-        $famId = $this->resolveBusinessFamilyId($biz);
-        $membership = $famId
-            ? FamilyMember::query()
-                ->where('family_id', $famId)
-                ->where('user_id', $user->id)
-                ->first()
-            : null;
-
-        if ((int) $biz->user_id === (int) $user->id) {
-            return $membership ? $membership->role !== 'viewer' : true;
-        }
-
-        if (! $membership) {
-            return false;
-        }
-
-        return $membership->role !== 'viewer';
+        return (int) $biz->user_id === (int) $user->id;
     }
 
     public function accessibleBusinessesQuery(User $user): Builder
     {
-        $familyIds = FamilyMember::query()
-            ->where('user_id', $user->id)
-            ->pluck('family_id')
-            ->all();
-
-        $coMemberUserIds = ! empty($familyIds)
-            ? FamilyMember::query()
-                ->whereIn('family_id', $familyIds)
-                ->pluck('user_id')
-                ->unique()
-                ->all()
-            : [];
-
-        return Business::query()->where(function (Builder $q) use ($user, $familyIds, $coMemberUserIds) {
-            $q->where('user_id', $user->id);
-
-            if (! empty($familyIds)) {
-                $q->orWhereIn('family_id', $familyIds);
-            }
-
-            if (! empty($coMemberUserIds)) {
-                $q->orWhere(function (Builder $legacy) use ($coMemberUserIds) {
-                    $legacy->whereNull('family_id')->whereIn('user_id', $coMemberUserIds);
-                });
-            }
-        });
+        return Business::query()->where('user_id', $user->id);
     }
 
     public function recordAuditLog(
@@ -116,14 +65,14 @@ class BusinessPosService
         ?int $entityId,
         string $summary,
         array $changes = [],
-        bool $notifyOtherMembers = true
+        bool $notifyOtherMembers = false
     ): ?BusinessAuditLog {
         $actorId = $actor?->id ?? $biz->user_id;
         if (! $actorId) {
             return null;
         }
 
-        $log = BusinessAuditLog::query()->create([
+        return BusinessAuditLog::query()->create([
             'business_id' => $biz->id,
             'user_id' => $actorId,
             'action' => $action,
@@ -132,29 +81,6 @@ class BusinessPosService
             'summary' => $summary,
             'changes' => $changes,
         ]);
-
-        if ($notifyOtherMembers) {
-            $famId = $this->resolveBusinessFamilyId($biz);
-            if ($famId) {
-                $actorName = $actor?->name ?? User::query()->whereKey($actorId)->value('name') ?? 'Anggota Keluarga';
-                $otherMemberIds = FamilyMember::query()
-                    ->where('family_id', $famId)
-                    ->where('user_id', '!=', $actorId)
-                    ->pluck('user_id');
-
-                foreach ($otherMemberIds as $memberUserId) {
-                    Notification::query()->create([
-                        'user_id' => $memberUserId,
-                        'title' => "Pembaruan Usaha: {$biz->name}",
-                        'message' => "{$actorName}: {$summary}",
-                        'type' => 'info',
-                        'is_read' => false,
-                    ]);
-                }
-            }
-        }
-
-        return $log;
     }
 
     public function serializeAuditLog(BusinessAuditLog $log, ?Business $biz = null): array
@@ -270,24 +196,7 @@ class BusinessPosService
 
     public function notifyBusinessDeleted(Business $biz, User $actor): void
     {
-        $famId = $this->resolveBusinessFamilyId($biz);
-        if (! $famId) {
-            return;
-        }
-        $otherMemberIds = FamilyMember::query()
-            ->where('family_id', $famId)
-            ->where('user_id', '!=', $actor->id)
-            ->pluck('user_id');
-
-        foreach ($otherMemberIds as $memberUserId) {
-            Notification::query()->create([
-                'user_id' => $memberUserId,
-                'title' => "Usaha Dihapus: {$biz->name}",
-                'message' => "{$actor->name} menghapus unit usaha \"{$biz->name}\" beserta katalog & riwayat kasirnya.",
-                'type' => 'warning',
-                'is_read' => false,
-            ]);
-        }
+        // Business records are strictly owner-only; do not broadcast deletion to family members.
     }
 
     public function serializeProduct(BusinessProduct $product): array
@@ -412,11 +321,18 @@ class BusinessPosService
     public function createBusiness(User $user, array $data): Business
     {
         $familyMembership = FamilyMember::query()->where('user_id', $user->id)->first();
-        if ($familyMembership && $familyMembership->role === 'viewer') {
-            throw new AccessDeniedHttpException('Role Viewer tidak dapat menambahkan unit usaha baru.');
-        }
 
         return DB::transaction(function () use ($user, $data, $familyMembership) {
+            if (! empty($data['source_account_id'])) {
+                if ($user->currentAccessToken() !== null && ! $user->tokenCan('finance')) {
+                    throw new AccessDeniedHttpException('Token kasir POS tidak diizinkan mengakses rekening keuangan pribadi atau keluarga.');
+                }
+                $sourceAccount = Account::query()->find((int) $data['source_account_id']);
+                if (! $sourceAccount || ! $this->policy->useAccount($user, $sourceAccount)) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki izin menggunakan rekening sumber ini.');
+                }
+            }
+
             $initialCapital = max(0, round((float) ($data['initial_capital'] ?? 0), 2));
             $today = now()->format('Y-m-d');
             $linkedTxId = null;
@@ -513,12 +429,14 @@ class BusinessPosService
                 $qty = (int) $row['quantity'];
                 $product = BusinessProduct::query()
                     ->where('id', (int) $row['product_id'])
-                    ->where('business_id', $lockedBiz->id)
-                    ->where('is_active', true)
                     ->lockForUpdate()
                     ->first();
 
-                if (! $product) {
+                if ($product && (int) $product->business_id !== (int) $lockedBiz->id) {
+                    throw new AccessDeniedHttpException('Produk tidak dimiliki oleh usaha ini.');
+                }
+
+                if (! $product || ! $product->is_active) {
                     throw ValidationException::withMessages(['items' => ['Salah satu produk tidak ditemukan atau nonaktif.']]);
                 }
                 if ($product->track_stock && $product->stock < $qty) {
@@ -698,6 +616,16 @@ class BusinessPosService
         }
 
         return DB::transaction(function () use ($user, $business, $data) {
+            if (! empty($data['account_id'])) {
+                if ($user->currentAccessToken() !== null && ! $user->tokenCan('finance')) {
+                    throw new AccessDeniedHttpException('Token kasir POS tidak diizinkan mengakses rekening keuangan pribadi atau keluarga.');
+                }
+                $account = Account::query()->find((int) $data['account_id']);
+                if (! $account || ! $this->policy->useAccount($user, $account)) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki izin menggunakan rekening ini.');
+                }
+            }
+
             $lockedBiz = Business::query()->whereKey($business->id)->lockForUpdate()->firstOrFail();
             $type = $data['type'];
             $amount = round((float) $data['amount'], 2);

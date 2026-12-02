@@ -88,7 +88,7 @@ export function RegisterPage() {
               id="register-password"
               type={showPassword ? 'text' : 'password'}
               autoComplete="new-password"
-              placeholder="Minimal 6 karakter"
+              placeholder="Minimal 10 karakter"
               className={`w-full h-10 pl-3 pr-10 text-sm bg-white border rounded-lg text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 ${
                 form.formState.errors.password ? 'border-red-500' : 'border-slate-200'
               }`}

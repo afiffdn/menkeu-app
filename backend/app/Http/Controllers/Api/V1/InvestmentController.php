@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Requests\Api\V1\StoreInvestmentRequest;
+use App\Models\Account;
 use App\Models\Category;
 use App\Models\Investment;
 use App\Policies\FinancialRecordPolicy;
@@ -36,6 +37,13 @@ class InvestmentController extends ApiController
 
         if (! $this->policy->canCreateInFamily($request->user(), $familyId)) {
             return $this->error('Role Viewer tidak diizinkan menambahkan aset investasi.', 403);
+        }
+
+        if (! empty($validated['source_account_id'])) {
+            $sourceAccount = Account::query()->find((int) $validated['source_account_id']);
+            if (! $sourceAccount || ! $this->policy->useAccount($request->user(), $sourceAccount)) {
+                return $this->error('Anda tidak memiliki akses ke akun sumber tersebut.', 403);
+            }
         }
 
         $unitsStr = InvestmentService::toDecimalString($validated['units'], 8);

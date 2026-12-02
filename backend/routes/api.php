@@ -14,36 +14,61 @@ use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\ReportController;
 use App\Http\Controllers\Api\V1\SavingsGoalController;
 use App\Http\Controllers\Api\V1\TransactionController;
-use App\Http\Middleware\ResolveWorkspaceUser;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
     // Public Authentication Endpoints (rate limited)
     Route::middleware('throttle:30,1')->group(function () {
         Route::post('/auth/register', [AuthController::class, 'register']);
-        Route::post('/auth/login', [AuthController::class, 'login']);
     });
+
+    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
 
     Route::middleware('throttle:10,1')->group(function () {
         Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword']);
         Route::post('/auth/reset-password', [AuthController::class, 'resetPassword']);
     });
 
-    // Browser-friendly token-authenticated file download & export links
-    Route::get('/transactions/export', [TransactionController::class, 'export']);
-    Route::get('/attachments/{attachment}', [TransactionController::class, 'downloadAttachment']);
-
     // Token-scoped public media routes & QRIS payment gateway webhook
     Route::get('/business-media/products/{product}/{token}', [BusinessController::class, 'productImage']);
     Route::get('/business-media/businesses/{business}/qris/{token}', [BusinessController::class, 'businessQrisImage']);
     Route::post('/pos/qris/webhook', [BusinessController::class, 'qrisWebhook'])->middleware('throttle:60,1');
 
-    // Workspace / Sanctum Token Endpoints (Web & Mobile)
-    Route::middleware([ResolveWorkspaceUser::class, 'auth:sanctum', 'throttle:120,1'])->group(function () {
+    // Sanctum POS + Session Lifecycle Endpoints (accessible by 'pos' and '*' tokens)
+    Route::middleware(['auth:sanctum', 'ability:pos', 'throttle:120,1'])->group(function () {
         Route::post('/auth/logout', [AuthController::class, 'logout']);
         Route::post('/auth/refresh', [AuthController::class, 'refresh']);
         Route::get('/auth/me', [AuthController::class, 'me']);
+
+        // Businesses & POS + QRIS (Owner-only)
+        Route::get('/businesses', [BusinessController::class, 'index']);
+        Route::post('/businesses', [BusinessController::class, 'store']);
+        Route::get('/businesses/{business}', [BusinessController::class, 'show']);
+        Route::put('/businesses/{business}', [BusinessController::class, 'update']);
+        Route::delete('/businesses/{business}', [BusinessController::class, 'destroy']);
+
+        Route::get('/businesses/{business}/products', [BusinessController::class, 'products']);
+        Route::post('/businesses/{business}/products', [BusinessController::class, 'storeProduct']);
+        Route::put('/businesses/{business}/products/{product}', [BusinessController::class, 'updateProduct']);
+        Route::delete('/businesses/{business}/products/{product}', [BusinessController::class, 'destroyProduct']);
+
+        Route::get('/businesses/{business}/orders', [BusinessController::class, 'orders']);
+        Route::post('/businesses/{business}/orders', [BusinessController::class, 'storeOrder']);
+        Route::get('/businesses/{business}/orders/{order}', [BusinessController::class, 'showOrder']);
+        Route::post('/businesses/{business}/orders/{order}/confirm-payment', [BusinessController::class, 'confirmOrderPayment']);
+        Route::post('/businesses/{business}/orders/{order}/cancel', [BusinessController::class, 'cancelOrder']);
+
+        Route::get('/businesses/{business}/ledger', [BusinessController::class, 'ledger']);
+        Route::post('/businesses/{business}/ledger', [BusinessController::class, 'storeLedgerEntry']);
+        Route::get('/businesses/{business}/audit-logs', [BusinessController::class, 'auditLogs']);
+    });
+
+    // Sanctum Personal & Family Finance Endpoints (denied with 403 for 'pos'-only tokens)
+    Route::middleware(['auth:sanctum', 'ability:finance', 'throttle:120,1'])->group(function () {
         Route::put('/auth/me', [AuthController::class, 'updateProfile']);
+        Route::put('/auth/password', [AuthController::class, 'changePassword']);
+        Route::get('/auth/devices', [AuthController::class, 'devices']);
+        Route::delete('/auth/devices/{tokenId}', [AuthController::class, 'revokeDevice'])->whereNumber('tokenId');
 
         // Dashboard
         Route::get('/dashboard/summary', [DashboardController::class, 'summary']);
@@ -67,8 +92,10 @@ Route::prefix('v1')->group(function () {
         // Categories
         Route::apiResource('/categories', CategoryController::class)->except(['show']);
 
-        // Attachments & Transactions
+        // Attachments, Export & Transactions
+        Route::get('/transactions/export', [TransactionController::class, 'export']);
         Route::post('/attachments', [TransactionController::class, 'uploadAttachment']);
+        Route::get('/attachments/{attachment}', [TransactionController::class, 'downloadAttachment']);
         Route::apiResource('/transactions', TransactionController::class);
 
         // Budgets
@@ -111,27 +138,13 @@ Route::prefix('v1')->group(function () {
         Route::get('/reports/cash-flow', [ReportController::class, 'cashFlow']);
         Route::get('/reports/expenses', [ReportController::class, 'expenses']);
         Route::get('/reports/income', [ReportController::class, 'income']);
-
-        // Businesses & POS + QRIS (Web & Mobile API)
-        Route::get('/businesses', [BusinessController::class, 'index']);
-        Route::post('/businesses', [BusinessController::class, 'store']);
-        Route::get('/businesses/{business}', [BusinessController::class, 'show']);
-        Route::put('/businesses/{business}', [BusinessController::class, 'update']);
-        Route::delete('/businesses/{business}', [BusinessController::class, 'destroy']);
-
-        Route::get('/businesses/{business}/products', [BusinessController::class, 'products']);
-        Route::post('/businesses/{business}/products', [BusinessController::class, 'storeProduct']);
-        Route::put('/businesses/{business}/products/{product}', [BusinessController::class, 'updateProduct']);
-        Route::delete('/businesses/{business}/products/{product}', [BusinessController::class, 'destroyProduct']);
-
-        Route::get('/businesses/{business}/orders', [BusinessController::class, 'orders']);
-        Route::post('/businesses/{business}/orders', [BusinessController::class, 'storeOrder']);
-        Route::get('/businesses/{business}/orders/{order}', [BusinessController::class, 'showOrder']);
-        Route::post('/businesses/{business}/orders/{order}/confirm-payment', [BusinessController::class, 'confirmOrderPayment']);
-        Route::post('/businesses/{business}/orders/{order}/cancel', [BusinessController::class, 'cancelOrder']);
-
-        Route::get('/businesses/{business}/ledger', [BusinessController::class, 'ledger']);
-        Route::post('/businesses/{business}/ledger', [BusinessController::class, 'storeLedgerEntry']);
-        Route::get('/businesses/{business}/audit-logs', [BusinessController::class, 'auditLogs']);
     });
+
+    // Default-deny fallback for any other /api/v1/* path
+    Route::any('{any}', function () {
+        return response()->json([
+            'success' => false,
+            'message' => 'Endpoint tidak ditemukan.',
+        ], 404);
+    })->where('any', '.*')->middleware(['auth:sanctum', 'ability:finance']);
 });

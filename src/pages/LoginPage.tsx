@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Eye, EyeOff, LogIn, UserPlus } from 'lucide-react';
+import { Eye, EyeOff, LayoutDashboard, LogIn, Store, UserPlus } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { extractApiError } from '../services/api';
 import { loginSchema, type LoginFormValues } from '../utils/authSchemas';
@@ -13,6 +13,7 @@ export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [loginMode, setLoginMode] = useState<'web' | 'cashier'>('web');
   const [showPassword, setShowPassword] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
 
@@ -27,16 +28,32 @@ export function LoginPage() {
   const handleSubmit = async (values: LoginFormValues) => {
     setServerError(null);
     try {
-      await login({
+      const deviceLabel =
+        loginMode === 'cashier'
+          ? 'Terminal Kasir POS'
+          : typeof navigator !== 'undefined' && /mobile|android|iphone|ipad/i.test(navigator.userAgent)
+          ? 'Browser Mobile'
+          : 'Browser Web';
+      const session = await login({
         email: values.email.trim().toLowerCase(),
         password: values.password,
+        device_type: loginMode,
+        device_name: deviceLabel,
       });
+
+      if (session.device_type === 'cashier' || loginMode === 'cashier') {
+        navigate('/pos', { replace: true });
+        return;
+      }
+
       const isStandalone =
         typeof window !== 'undefined' &&
         (window.matchMedia?.('(display-mode: standalone)').matches ||
           Boolean((window.navigator as { standalone?: boolean }).standalone));
       const fromPath = (location.state as { from?: string } | null)?.from;
-      navigate(fromPath === '/mobile' || isStandalone ? '/mobile' : '/', { replace: true });
+      navigate(fromPath === '/mobile' || isStandalone ? '/mobile' : fromPath === '/pos' ? '/pos' : '/', {
+        replace: true,
+      });
     } catch (err) {
       setServerError(extractApiError(err));
     }
@@ -44,10 +61,49 @@ export function LoginPage() {
 
   return (
     <AuthShell
-      title="Masuk ke Akun Anda"
-      subtitle="Masukkan email dan kata sandi untuk membuka ruang keuangan pribadi dan keluarga Anda."
+      title={loginMode === 'cashier' ? 'Masuk Terminal Kasir POS' : 'Masuk ke Akun Anda'}
+      subtitle={
+        loginMode === 'cashier'
+          ? 'Mode perangkat kasir khusus: hanya membuka katalog produk, keranjang kasir, QRIS, stok, dan kas usaha.'
+          : 'Masukkan email dan kata sandi untuk membuka ruang keuangan pribadi dan keluarga Anda.'
+      }
     >
       {serverError && <ErrorBanner message={serverError} />}
+
+      <div
+        role="tablist"
+        aria-label="Mode perangkat masuk"
+        className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={loginMode === 'web'}
+          onClick={() => setLoginMode('web')}
+          className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            loginMode === 'web'
+              ? 'bg-white text-slate-900 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+          Dashboard Keuangan
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={loginMode === 'cashier'}
+          onClick={() => setLoginMode('cashier')}
+          className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            loginMode === 'cashier'
+              ? 'bg-white text-teal-800 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Store className="w-3.5 h-3.5 shrink-0" />
+          Kasir POS
+        </button>
+      </div>
 
       <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4" noValidate>
         <Input

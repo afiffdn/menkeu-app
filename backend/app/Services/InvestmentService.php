@@ -2,16 +2,22 @@
 
 namespace App\Services;
 
+use App\Models\Account;
 use App\Models\Category;
 use App\Models\Investment;
 use App\Models\InvestmentTransaction;
 use App\Models\User;
+use App\Policies\FinancialRecordPolicy;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 class InvestmentService
 {
-    public function __construct(private readonly TransactionService $transactionService) {}
+    public function __construct(
+        private readonly TransactionService $transactionService,
+        private readonly FinancialRecordPolicy $policy,
+    ) {}
 
     public static function toDecimalString(mixed $value, int $scale = 8): string
     {
@@ -20,6 +26,7 @@ class InvestmentService
         }
         if (is_float($value)) {
             $formatted = sprintf("%.{$scale}F", $value);
+
             return str_contains($formatted, '.') ? rtrim(rtrim($formatted, '0'), '.') : $formatted;
         }
         $str = trim((string) $value);
@@ -28,14 +35,23 @@ class InvestmentService
         }
         if (stripos($str, 'e') !== false) {
             $formatted = sprintf("%.{$scale}F", (float) $str);
+
             return str_contains($formatted, '.') ? rtrim(rtrim($formatted, '0'), '.') : $formatted;
         }
+
         return $str;
     }
 
     public function recordTransaction(User $user, Investment $investment, array $data): Investment
     {
         return DB::transaction(function () use ($user, $investment, $data) {
+            if (! empty($data['account_id'])) {
+                $account = Account::query()->find((int) $data['account_id']);
+                if (! $account || ! $this->policy->useAccount($user, $account)) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki akses ke akun ini atau akun tidak aktif.');
+                }
+            }
+
             $type = $data['type'];
             $units = self::toDecimalString($data['units'], 8);
             $price = self::toDecimalString($data['price_per_unit'], 4);
@@ -95,6 +111,22 @@ class InvestmentService
                         'is_asset_allocation' => true,
                     ]);
                 }
+            } elseif ($type === 'dividend' && ! empty($data['account_id'])) {
+                $incomeCatId = Category::query()
+                    ->where('type', 'income')
+                    ->where('name', 'Investasi')
+                    ->value('id')
+                    ?? Category::query()->where('type', 'income')->value('id');
+
+                $this->transactionService->create($user, [
+                    'type' => 'income',
+                    'category_id' => $incomeCatId,
+                    'account_id' => $data['account_id'],
+                    'amount' => $total,
+                    'space' => $investment->space,
+                    'transaction_date' => $data['transaction_date'],
+                    'notes' => 'Dividen/Imbal hasil: '.$investment->name,
+                ]);
             }
 
             $investment->save();

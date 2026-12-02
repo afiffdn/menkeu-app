@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Requests\Api\V1\StoreBudgetRequest;
 use App\Http\Resources\BudgetResource;
 use App\Models\Budget;
+use App\Models\Category;
 use App\Policies\FinancialRecordPolicy;
 use App\Services\ReportService;
 use Illuminate\Http\JsonResponse;
@@ -33,6 +34,11 @@ class BudgetController extends ApiController
 
         if (! $this->policy->canCreateInFamily($request->user(), $familyId)) {
             return $this->error('Role Viewer tidak diizinkan membuat anggaran.', 403);
+        }
+
+        $category = Category::query()->find($validated['category_id']);
+        if (! $category || ! $this->policy->useCategory($request->user(), $category)) {
+            return $this->error('Anda tidak memiliki izin menggunakan kategori ini.', 403);
         }
 
         $budget = Budget::query()->create([

@@ -202,7 +202,6 @@ test('POS QRIS order stays pending until confirmed, isolates cashflow from house
     createBusinessLedgerEntry,
     createBusinessProduct,
     createPosOrder,
-    hydrateBusiness,
     listBusinessAuditLogs,
     updateBusiness,
     updateBusinessProduct,
@@ -284,54 +283,32 @@ test('POS QRIS order stays pending until confirmed, isolates cashflow from house
     (err: unknown) => err instanceof DomainError && err.status === 422
   );
 
-  // Family collaboration: wife (user 2, admin in same family) CAN view, edit, and create products & audit logs
-  const wifeProduct = createBusinessProduct(state, 2, biz.id, {
-    name: 'Es Jeruk Segar',
-    category: 'Minuman',
-    selling_price: 8000,
-    cost_price: 3000,
-    stock: 15,
-  });
-  assert.equal(wifeProduct.name, 'Es Jeruk Segar');
-
-  const wifeUpdatedProduct = updateBusinessProduct(state, 2, biz.id, wifeProduct.id, {
-    selling_price: 9000,
-    stock: 20,
-  });
-  assert.equal(wifeUpdatedProduct.selling_price, 9000);
-  assert.equal(wifeUpdatedProduct.stock, 20);
-
-  // Legacy business without explicit family_id also resolves via owner's primary family
-  const rawBiz = state.businesses.find((b) => b.id === biz.id)!;
-  rawBiz.family_id = null;
-  const stockAdjust = updateBusinessProduct(state, 2, biz.id, wifeProduct.id, { stock: 25 });
-  assert.equal(stockAdjust.stock, 25);
-
-  // Dashboard business overview for wife includes family business balance
-  const wifeOverview = computeUserBusinessOverview(state, 2, 11, 2026);
-  assert.ok(wifeOverview.count >= 1);
-  assert.ok(wifeOverview.total_cash_balance >= 2100000);
-
-  // Audit logs & family notifications capture actor, action, and field diffs
-  const auditLogs = listBusinessAuditLogs(state, 1, biz.id);
-  const stockLog = auditLogs.find((l) => l.action === 'stock_adjusted' && l.user_id === 2);
-  assert.ok(stockLog);
-  assert.equal(stockLog.actor_name, 'Sari Lestari');
-  assert.equal(stockLog.actor_relationship, 'Pasangan');
-  assert.equal(stockLog.changes[0]?.from, '20');
-  assert.equal(stockLog.changes[0]?.to, '25');
-
-  const editLog = auditLogs.find((l) => l.action === 'product_updated' && l.user_id === 2);
-  assert.ok(editLog);
-  assert.ok(editLog.changes.some((c) => c.field === 'selling_price'));
-
-  assert.ok(
-    state.notifications.some(
-      (n) => n.user_id === 1 && n.title.includes(biz.name) && n.message.includes('Sari Lestari')
-    )
+  // Strict owner-only business isolation: co-members (wife user 2), viewer, and outsider get 403 and do not see owner's business
+  assert.throws(
+    () =>
+      createBusinessProduct(state, 2, biz.id, {
+        name: 'Produk Anggota Keluarga',
+        category: 'Minuman',
+        selling_price: 8000,
+        cost_price: 3000,
+        stock: 15,
+      }),
+    (err: unknown) => err instanceof DomainError && err.status === 403
   );
 
-  // Viewer member in same family can view & read audit logs, but gets 403 on writes
+  const wifeOverview = computeUserBusinessOverview(state, 2, 11, 2026);
+  assert.equal(wifeOverview.count, 0);
+  assert.equal(wifeOverview.total_cash_balance, 0);
+
+  // Owner audit log captures business, product, order, and ledger actions without leaking notifications to family
+  const auditLogs = listBusinessAuditLogs(state, 1, biz.id);
+  assert.ok(auditLogs.some((l) => l.action === 'pos_order_paid' && l.user_id === 1));
+  assert.equal(
+    state.notifications.some((n) => n.user_id === 2 && n.title.includes(biz.name)),
+    false
+  );
+
+  // Viewer member in same family & outsider user get 403 on both view and write
   const viewerId = 77;
   state.users.push({
     id: viewerId,
@@ -351,15 +328,15 @@ test('POS QRIS order stays pending until confirmed, isolates cashflow from house
     can_view_private: false,
     joined_at: new Date().toISOString(),
   });
-  const viewerView = hydrateBusiness(state, biz.id, 11, 2026, viewerId)!;
-  assert.equal(viewerView.can_edit, false);
-  assert.ok(listBusinessAuditLogs(state, viewerId, biz.id).length > 0);
+  assert.throws(
+    () => listBusinessAuditLogs(state, viewerId, biz.id),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
   assert.throws(
     () => createBusinessProduct(state, viewerId, biz.id, { name: 'Dilarang Viewer', selling_price: 5000 }),
     (err: unknown) => err instanceof DomainError && err.status === 403
   );
 
-  // Outsider user in a separate family gets 403 on both view and write
   const outsiderId = 88;
   state.users.push({
     id: outsiderId,
@@ -727,7 +704,11 @@ test('deleteBusiness enforces write permissions, cascades business entities, pre
     created_at: new Date().toISOString(),
   });
 
-  // Viewer & outsider must get 403
+  // Co-member (wife user 2), viewer, and outsider must all get 403 when attempting to delete owner's business
+  assert.throws(
+    () => deleteBusiness(state, 2, biz.id),
+    (err: unknown) => err instanceof DomainError && err.status === 403
+  );
   assert.throws(
     () => deleteBusiness(state, viewerId, biz.id),
     (err: unknown) => err instanceof DomainError && err.status === 403
@@ -737,8 +718,8 @@ test('deleteBusiness enforces write permissions, cascades business entities, pre
     (err: unknown) => err instanceof DomainError && err.status === 403
   );
 
-  // Family member with write role (wife user 2) can delete permanently
-  deleteBusiness(state, 2, biz.id);
+  // Only owner (user 1) can delete permanently
+  deleteBusiness(state, 1, biz.id);
 
   assert.equal(state.businesses.some((b) => b.id === biz.id), false);
   assert.equal(state.business_products.some((p) => p.business_id === biz.id), false);
@@ -750,13 +731,6 @@ test('deleteBusiness enforces write permissions, cascades business entities, pre
   // Linked household bank balance/transactions remain intact
   recalculateAllAccountBalances(state);
   assert.equal(state.accounts.find((a) => a.id === 1)!.current_balance, bcaAfterWithdraw);
-
-  // Other family members receive deletion warning notification
-  assert.ok(
-    state.notifications.some(
-      (n) => n.user_id === 1 && n.type === 'warning' && n.title.includes('Usaha Uji Hapus')
-    )
-  );
 });
 
 

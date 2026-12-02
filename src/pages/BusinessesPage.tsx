@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -658,18 +659,23 @@ export function BusinessesPage() {
             {selectedBusiness && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[11px] font-semibold text-teal-800">
                 <Users className="w-3.5 h-3.5" />
-                {selectedBusiness.family_id
-                  ? `Usaha Keluarga · Pemilik: ${selectedBusiness.owner_name}`
-                  : `Pemilik: ${selectedBusiness.owner_name}`}
+                {`Usaha Pribadi · Pemilik: ${selectedBusiness.owner_name}`}
               </span>
             )}
           </div>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Kelola kas usaha bersama anggota keluarga secara terpisah dari kas rumah tangga, lengkap dengan catatan perubahan sistem.
+            Kelola kas usaha pribadi Anda secara terpisah dari kas rumah tangga, lengkap dengan catatan perubahan sistem.
           </p>
         </div>
 
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+          <Link
+            to="/pos"
+            className="h-10 px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 text-xs font-semibold text-teal-800 hover:bg-teal-100 whitespace-nowrap transition-colors"
+          >
+            <ShoppingBag className="w-4 h-4" />
+            Buka Aplikasi POS
+          </Link>
           {businesses.length > 0 && (
             <select
               aria-label="Pilih unit usaha"

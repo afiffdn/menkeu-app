@@ -17,10 +17,12 @@ class AuthAndFamilyPrivacyTest extends TestCase
 
     public function test_user_can_register_and_login_with_sanctum_token(): void
     {
+        config(['app.allow_registration' => true]);
+
         $register = $this->postJson('/api/v1/auth/register', [
             'name' => 'Budi Santoso',
             'email' => 'budi@familyfinance.id',
-            'password' => 'Secret123!',
+            'password' => 'SecretPass123!',
             'family_name' => 'Keluarga Santoso',
         ]);
 
@@ -28,10 +30,10 @@ class AuthAndFamilyPrivacyTest extends TestCase
 
         $login = $this->postJson('/api/v1/auth/login', [
             'email' => 'budi@familyfinance.id',
-            'password' => 'Secret123!',
+            'password' => 'SecretPass123!',
         ]);
 
-        $login->assertOk()->assertJsonStructure(['data' => ['token', 'user']]);
+        $login->assertOk()->assertJsonStructure(['data' => ['token', 'user', 'device_type', 'abilities']]);
     }
 
     public function test_family_member_cannot_view_another_members_private_account(): void

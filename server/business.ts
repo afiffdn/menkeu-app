@@ -13,7 +13,14 @@ import type {
 } from '../src/types/finance';
 import { computeCartTotals } from '../src/utils/pos';
 import { buildDynamicQrisPayload, isInternalBusinessMediaUrl, isSafeHttpUrl } from '../src/utils/qris';
-import { createTransaction, DomainError, getUserFamilyIds, getUserFamilyMembership, nextId } from './ledger';
+import {
+  canUseAccount,
+  createTransaction,
+  DomainError,
+  getUserFamilyIds,
+  getUserFamilyMembership,
+  nextId,
+} from './ledger';
 import type {
   BusinessAuditLogRecord,
   BusinessLedgerEntryRecord,
@@ -36,28 +43,19 @@ export function resolveBusinessFamilyId(state: DatabaseState, biz: BusinessRecor
   return getUserFamilyIds(state, biz.user_id)[0] ?? null;
 }
 
-export function canViewBusiness(state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
-  if (biz.user_id === currentUserId) return true;
-  const famId = resolveBusinessFamilyId(state, biz);
-  if (famId == null) return false;
-  return getUserFamilyMembership(state, currentUserId, famId) !== null;
+export function canViewBusiness(_state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
+  return biz.user_id === currentUserId;
 }
 
-export function canEditBusiness(state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
-  const famId = resolveBusinessFamilyId(state, biz);
-  const membership = famId != null ? getUserFamilyMembership(state, currentUserId, famId) : null;
-  if (biz.user_id === currentUserId) {
-    return membership ? membership.role !== 'viewer' : true;
-  }
-  if (!membership) return false;
-  return membership.role !== 'viewer';
+export function canEditBusiness(_state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
+  return biz.user_id === currentUserId;
 }
 
 export function assertBusinessAccess(
   state: DatabaseState,
   currentUserId: number,
   businessId: number,
-  mode: 'view' | 'write' = 'view'
+  _mode: 'view' | 'write' = 'view'
 ): BusinessRecord {
   const biz = state.businesses.find((b) => b.id === businessId);
   if (!biz) {
@@ -65,9 +63,6 @@ export function assertBusinessAccess(
   }
   if (!canViewBusiness(state, currentUserId, biz)) {
     throw new DomainError('Anda tidak memiliki akses ke usaha ini.', 403);
-  }
-  if (mode === 'write' && !canEditBusiness(state, currentUserId, biz)) {
-    throw new DomainError('Role Viewer hanya memiliki akses lihat dan tidak dapat mengubah data usaha ini.', 403);
   }
   return biz;
 }
@@ -126,28 +121,6 @@ export function recordBusinessAuditLog(
     created_at: nowIso,
   };
   state.business_audit_logs.push(rec);
-
-  if (input.notifyOtherMembers !== false) {
-    const famId = resolveBusinessFamilyId(state, biz);
-    if (famId != null) {
-      const actorName = getUserName(state, actorUserId);
-      const famMembers = state.family_members.filter(
-        (m) => m.family_id === famId && m.user_id !== actorUserId
-      );
-      for (const m of famMembers) {
-        state.notifications.push({
-          id: nextId(state, 'notifications'),
-          user_id: m.user_id,
-          title: `Pembaruan Usaha: ${biz.name}`,
-          message: `${actorName}: ${input.summary}`,
-          type: 'info',
-          is_read: false,
-          created_at: nowIso,
-        });
-      }
-    }
-  }
-
   return rec;
 }
 
@@ -408,7 +381,8 @@ export function createBusiness(
     source_account_id?: number | null;
     qris_merchant_name?: string | null;
     qris_static_payload?: string | null;
-  }
+  },
+  opts?: { allowBankAccountLink?: boolean }
 ): Business {
   const name = input.name.trim();
   if (name.length < 2) {
@@ -417,6 +391,22 @@ export function createBusiness(
   const initialCapital = Math.max(0, Number(input.initial_capital) || 0);
   const now = new Date().toISOString();
   const today = now.slice(0, 10);
+
+  if (input.source_account_id) {
+    if (opts?.allowBankAccountLink === false) {
+      throw new DomainError(
+        'Token kasir POS tidak diizinkan menghubungkan rekening keuangan pribadi/keluarga.',
+        403
+      );
+    }
+    const src = state.accounts.find((a) => a.id === input.source_account_id && !a.deleted_at);
+    if (!src) {
+      throw new DomainError('Akun sumber modal tidak ditemukan.', 404);
+    }
+    if (!canUseAccount(state, currentUserId, src)) {
+      throw new DomainError('Anda tidak memiliki akses ke akun sumber modal ini.', 403);
+    }
+  }
 
   let linkedTxId: number | null = null;
   if (initialCapital > 0 && input.source_account_id) {
@@ -432,19 +422,11 @@ export function createBusiness(
     linkedTxId = res.transaction.id;
   }
 
-  const familyId = getUserFamilyIds(state, currentUserId)[0] ?? null;
-  if (familyId != null) {
-    const membership = getUserFamilyMembership(state, currentUserId, familyId);
-    if (membership?.role === 'viewer') {
-      throw new DomainError('Role Viewer tidak dapat menambahkan unit usaha baru.', 403);
-    }
-  }
-
   const id = nextId(state, 'businesses');
   const biz: BusinessRecord = {
     id,
     user_id: currentUserId,
-    family_id: familyId,
+    family_id: null,
     name,
     category: input.category?.trim() || 'Umum',
     description: input.description?.trim() || null,
@@ -722,27 +704,7 @@ export function deleteBusiness(
   currentUserId: number,
   businessId: number
 ): void {
-  const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
-  const famId = resolveBusinessFamilyId(state, biz);
-  const actorName = getUserName(state, currentUserId);
-  const nowIso = new Date().toISOString();
-
-  if (famId != null) {
-    const famMembers = state.family_members.filter(
-      (m) => m.family_id === famId && m.user_id !== currentUserId
-    );
-    for (const m of famMembers) {
-      state.notifications.push({
-        id: nextId(state, 'notifications'),
-        user_id: m.user_id,
-        title: `Usaha Dihapus: ${biz.name}`,
-        message: `${actorName} menghapus unit usaha "${biz.name}" beserta katalog & riwayat kasirnya.`,
-        type: 'warning',
-        is_read: false,
-        created_at: nowIso,
-      });
-    }
-  }
+  assertBusinessAccess(state, currentUserId, businessId, 'write');
 
   const orderIds = new Set(
     state.pos_orders.filter((o) => o.business_id === businessId).map((o) => o.id)
@@ -1088,9 +1050,11 @@ export function createPosOrder(
     if (qty <= 0) {
       throw new DomainError('Jumlah item minimal 1.', 422);
     }
-    const product = state.business_products.find(
-      (p) => p.id === Number(row.product_id) && p.business_id === businessId && p.is_active
-    );
+    const rawProduct = state.business_products.find((p) => p.id === Number(row.product_id));
+    if (rawProduct && rawProduct.business_id !== businessId) {
+      throw new DomainError('Produk tidak dimiliki oleh usaha ini.', 403);
+    }
+    const product = rawProduct && rawProduct.business_id === businessId && rawProduct.is_active ? rawProduct : null;
     if (!product) {
       throw new DomainError('Salah satu produk tidak ditemukan atau nonaktif.', 404);
     }
@@ -1379,7 +1343,8 @@ export function createBusinessLedgerEntry(
     category: string;
     notes?: string | null;
     account_id?: number | null;
-  }
+  },
+  opts?: { allowBankAccountLink?: boolean }
 ): { entry: BusinessLedgerEntry; business: Business } {
   const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
   const validTypes: Array<Exclude<BusinessLedgerType, 'sale'>> = [
@@ -1396,6 +1361,22 @@ export function createBusinessLedgerEntry(
   const amount = Math.round(Number(input.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new DomainError('Nominal harus lebih besar dari Rp0.', 422);
+  }
+
+  if (input.account_id) {
+    if (opts?.allowBankAccountLink === false) {
+      throw new DomainError(
+        'Token kasir POS tidak diizinkan menghubungkan rekening keuangan pribadi/keluarga.',
+        403
+      );
+    }
+    const targetAcc = state.accounts.find((a) => a.id === input.account_id && !a.deleted_at);
+    if (!targetAcc) {
+      throw new DomainError('Akun keuangan tujuan/sumber tidak ditemukan.', 404);
+    }
+    if (!canUseAccount(state, currentUserId, targetAcc)) {
+      throw new DomainError('Anda tidak memiliki akses ke akun keuangan ini.', 403);
+    }
   }
 
   const prevLoan = computeOutstandingLoanBalance(state, biz.id);

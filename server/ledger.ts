@@ -18,6 +18,7 @@ import type {
 } from '../src/types/finance';
 import type {
   AccountRecord,
+  CategoryRecord,
   DatabaseState,
   TransactionRecord,
 } from './types';
@@ -95,6 +96,34 @@ export function canWriteRecord(
   if (!membership) return false;
   if (record.space === 'pribadi') return false;
   return membership.role === 'owner' || membership.role === 'admin';
+}
+
+export function canUseAccount(
+  state: DatabaseState,
+  currentUserId: number,
+  account: AccountRecord
+): boolean {
+  if (account.deleted_at || !account.is_active) return false;
+  if (!canViewRecord(state, currentUserId, account)) return false;
+  if (account.space === 'pribadi' && account.user_id !== currentUserId) return false;
+  if (account.family_id != null) {
+    const m = getUserFamilyMembership(state, currentUserId, account.family_id);
+    if (m?.role === 'viewer') return false;
+  }
+  return true;
+}
+
+export function canUseCategory(
+  state: DatabaseState,
+  currentUserId: number,
+  category: CategoryRecord
+): boolean {
+  if (category.is_system) return true;
+  if (category.user_id === currentUserId) return true;
+  if (category.family_id != null) {
+    return getUserFamilyMembership(state, currentUserId, category.family_id) !== null;
+  }
+  return false;
 }
 
 export function assertCanManageFamily(
@@ -239,12 +268,8 @@ export function createTransaction(
       account_id: ['Akun tidak valid atau telah dihapus.'],
     });
   }
-  if (!canViewRecord(state, currentUserId, account) || !account.is_active) {
+  if (!canUseAccount(state, currentUserId, account)) {
     throw new DomainError('Anda tidak memiliki akses ke akun asal ini atau akun tidak aktif.', 403);
-  }
-  const membership = account.family_id ? getUserFamilyMembership(state, currentUserId, account.family_id) : null;
-  if (membership?.role === 'viewer') {
-    throw new DomainError('Role Viewer tidak dapat mencatat transaksi.', 403);
   }
 
   let toAccount: AccountRecord | null = null;
@@ -260,10 +285,13 @@ export function createTransaction(
       });
     }
     toAccount = state.accounts.find((a) => a.id === input.to_account_id && !a.deleted_at) ?? null;
-    if (!toAccount || !canViewRecord(state, currentUserId, toAccount) || !toAccount.is_active) {
-      throw new DomainError('Akun tujuan tidak ditemukan atau tidak aktif.', 422, {
+    if (!toAccount) {
+      throw new DomainError('Akun tujuan tidak ditemukan.', 404, {
         to_account_id: ['Akun tujuan tidak valid.'],
       });
+    }
+    if (!canUseAccount(state, currentUserId, toAccount)) {
+      throw new DomainError('Anda tidak memiliki akses ke akun tujuan ini atau akun tidak aktif.', 403);
     }
   } else {
     if (!input.category_id) {
@@ -272,7 +300,15 @@ export function createTransaction(
       });
     }
     const category = state.categories.find((c) => c.id === input.category_id);
-    if (!category || category.type !== input.type) {
+    if (!category) {
+      throw new DomainError('Kategori tidak ditemukan.', 404, {
+        category_id: ['Kategori tidak ditemukan.'],
+      });
+    }
+    if (!canUseCategory(state, currentUserId, category)) {
+      throw new DomainError('Anda tidak memiliki akses ke kategori ini.', 403);
+    }
+    if (category.type !== input.type) {
       throw new DomainError('Kategori tidak sesuai dengan jenis transaksi.', 422, {
         category_id: ['Kategori tidak valid untuk jenis transaksi ini.'],
       });
@@ -362,8 +398,11 @@ export function updateTransaction(
   }
 
   const newAccount = state.accounts.find((a) => a.id === nextAccountId && !a.deleted_at);
-  if (!newAccount || !canViewRecord(state, currentUserId, newAccount)) {
-    throw new DomainError('Akun asal tidak valid.', 422);
+  if (!newAccount) {
+    throw new DomainError('Akun asal tidak ditemukan.', 404);
+  }
+  if (!canUseAccount(state, currentUserId, newAccount)) {
+    throw new DomainError('Anda tidak memiliki akses ke akun asal ini atau akun tidak aktif.', 403);
   }
 
   if (nextType === 'transfer') {
@@ -371,12 +410,21 @@ export function updateTransaction(
       throw new DomainError('Akun tujuan transfer tidak valid.', 422);
     }
     const newTo = state.accounts.find((a) => a.id === nextToAccountId && !a.deleted_at);
-    if (!newTo || !canViewRecord(state, currentUserId, newTo)) {
-      throw new DomainError('Akun tujuan tidak valid.', 422);
+    if (!newTo) {
+      throw new DomainError('Akun tujuan tidak ditemukan.', 404);
+    }
+    if (!canUseAccount(state, currentUserId, newTo)) {
+      throw new DomainError('Anda tidak memiliki akses ke akun tujuan ini atau akun tidak aktif.', 403);
     }
   } else {
     const cat = state.categories.find((c) => c.id === nextCategoryId);
-    if (!cat || cat.type !== nextType) {
+    if (!cat) {
+      throw new DomainError('Kategori tidak ditemukan.', 404);
+    }
+    if (!canUseCategory(state, currentUserId, cat)) {
+      throw new DomainError('Anda tidak memiliki akses ke kategori ini.', 403);
+    }
+    if (cat.type !== nextType) {
       throw new DomainError('Kategori tidak sesuai dengan jenis transaksi.', 422);
     }
   }
@@ -557,6 +605,14 @@ export function addSavingsContribution(
     throw new DomainError('Nominal setoran tabungan harus lebih dari 0.', 422);
   }
 
+  if (input.source_account_id) {
+    const src = state.accounts.find((a) => a.id === input.source_account_id && !a.deleted_at);
+    if (!src) throw new DomainError('Akun sumber tidak ditemukan.', 404);
+    if (!canUseAccount(state, currentUserId, src)) {
+      throw new DomainError('Anda tidak memiliki akses ke akun sumber ini atau akun tidak aktif.', 403);
+    }
+  }
+
   // If source_account_id and goal.account_id differ, record a non-consumptive transfer transaction!
   if (input.source_account_id && goal.account_id && input.source_account_id !== goal.account_id) {
     createTransaction(state, currentUserId, {
@@ -571,11 +627,7 @@ export function addSavingsContribution(
     });
   } else if (input.source_account_id && !goal.account_id) {
     // Asset allocation transfer out of source account without counting as consumptive expense
-    const src = state.accounts.find((a) => a.id === input.source_account_id && !a.deleted_at);
-    if (!src) throw new DomainError('Akun sumber tidak ditemukan.', 404);
-    if (!canViewRecord(state, currentUserId, src) || !src.is_active) {
-      throw new DomainError('Anda tidak memiliki akses ke akun sumber ini atau akun tidak aktif.', 403);
-    }
+    const src = state.accounts.find((a) => a.id === input.source_account_id && !a.deleted_at)!;
     if (src.current_balance < amount) {
       throw new DomainError('Saldo akun sumber tidak mencukupi.', 422);
     }
@@ -681,6 +733,14 @@ export function addEmergencyFundTransaction(
   const amount = Number(input.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new DomainError('Nominal harus lebih dari 0.', 422);
+  }
+
+  if (input.account_id) {
+    const src = state.accounts.find((a) => a.id === input.account_id && !a.deleted_at);
+    if (!src) throw new DomainError('Akun sumber tidak ditemukan.', 404);
+    if (!canUseAccount(state, currentUserId, src)) {
+      throw new DomainError('Anda tidak memiliki akses ke akun ini atau akun tidak aktif.', 403);
+    }
   }
 
   const emergencyAccId = fund.account_ids[0] ?? input.target_account_id ?? null;

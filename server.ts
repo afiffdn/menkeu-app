@@ -2,12 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
   addEmergencyFundTransaction,
   addSavingsContribution,
   assertCanManageFamily,
+  canUseAccount,
+  canUseCategory,
   canViewRecord,
   canWriteRecord,
   computeAvailableYears,
@@ -57,34 +60,62 @@ import {
 } from './server/business';
 import { hashPassword, verifyPassword } from './server/seed';
 import { getDbState, mutateDb } from './server/store';
+import type { DeviceType, TokenRecord } from './server/types';
 import type { DashboardFilters, FamilyRole, SpaceType } from './src/types/finance';
 import { parseFlexibleNumber, parseOptionalId, roundToPrecision } from './src/utils/formHelpers';
 
 interface AuthedRequest extends Request {
   userId?: number;
   authToken?: string;
+  tokenRecord?: TokenRecord;
+  tokenAbilities?: string[];
+  deviceType?: DeviceType;
 }
 
 const RATE_LIMIT_MAP = new Map<string, { count: number; resetAt: number }>();
 
+export function clearRateLimitStateForTests(): void {
+  RATE_LIMIT_MAP.clear();
+}
+
+function checkRateLimitKey(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const entry = RATE_LIMIT_MAP.get(key);
+  if (!entry || entry.resetAt <= now) {
+    RATE_LIMIT_MAP.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
 function rateLimit(maxRequests: number, windowMs: number) {
   return (req: Request, res: Response, next: NextFunction) => {
     const key = `${req.ip}:${req.path}`;
-    const now = Date.now();
-    const entry = RATE_LIMIT_MAP.get(key);
-    if (!entry || entry.resetAt < now) {
-      RATE_LIMIT_MAP.set(key, { count: 1, resetAt: now + windowMs });
-      return next();
-    }
-    if (entry.count >= maxRequests) {
+    if (!checkRateLimitKey(key, maxRequests, windowMs)) {
       return res.status(429).json({
         success: false,
         message: 'Terlalu banyak permintaan. Silakan coba beberapa saat lagi.',
       });
     }
-    entry.count += 1;
     return next();
   };
+}
+
+function loginRateLimit(req: Request, res: Response, next: NextFunction) {
+  const email = String(req.body?.email ?? '').trim().toLowerCase() || 'unknown';
+  const ip = req.ip || 'unknown';
+  const key = `login:${email}|${ip}`;
+  if (!checkRateLimitKey(key, 5, 60_000)) {
+    return res.status(429).json({
+      success: false,
+      message: 'Terlalu banyak percobaan login. Silakan coba lagi dalam 1 menit.',
+    });
+  }
+  return next();
 }
 
 function sendSuccess<T>(res: Response, message: string, data: T, status = 200, meta?: unknown) {
@@ -95,6 +126,37 @@ function sendSuccess<T>(res: Response, message: string, data: T, status = 200, m
 
 function sendError(res: Response, message: string, status = 400, errors?: Record<string, string[]>) {
   return res.status(status).json(errors ? { success: false, message, errors } : { success: false, message });
+}
+
+function getTokenExpirationIso(): string {
+  const rawMinutes = Number(process.env.SANCTUM_TOKEN_EXPIRATION);
+  const minutes = Number.isFinite(rawMinutes) && rawMinutes >= 1 ? Math.floor(rawMinutes) : 10080;
+  return new Date(Date.now() + minutes * 60_000).toISOString();
+}
+
+function parseDeviceType(raw: unknown): DeviceType | null {
+  if (raw === undefined || raw === null || raw === '') return 'web';
+  const val = String(raw).trim().toLowerCase();
+  if (val === 'web' || val === 'mobile' || val === 'cashier') {
+    return val;
+  }
+  return null;
+}
+
+function abilitiesForDeviceType(deviceType: DeviceType): string[] {
+  return deviceType === 'cashier' ? ['pos'] : ['*'];
+}
+
+function tokenHasAbility(abilities: string[], ability: 'finance' | 'pos'): boolean {
+  if (abilities.includes('*')) return true;
+  return abilities.includes(ability);
+}
+
+function resolveFrontendResetUrl(): string | null {
+  const raw = (process.env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
+  if (!raw || raw.includes('MY_APP_URL')) return null;
+  if (!/^https?:\/\/[^/\s]+/i.test(raw)) return null;
+  return raw;
 }
 
 function serializeUser(user: import('./server/types').UserRecord) {
@@ -115,29 +177,33 @@ function serializeUser(user: import('./server/types').UserRecord) {
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   const rawToken = header?.startsWith('Bearer ') ? header.slice(7).trim() : null;
-
-  const state = getDbState();
-
   if (!rawToken) {
-    if (process.env.WORKSPACE_NO_LOGIN === 'true') {
-      const primaryUser = state.users[0];
-      if (!primaryUser) {
-        return sendError(res, 'Profil pengguna utama belum tersedia.', 404);
-      }
-      req.userId = primaryUser.id;
-      return next();
-    }
     return sendError(res, 'Unauthenticated.', 401);
   }
 
+  const state = getDbState();
   const tokenRow = state.tokens.find((t) => t.token === rawToken);
-  if (!tokenRow || new Date(tokenRow.expires_at).getTime() < Date.now()) {
+  if (!tokenRow || new Date(tokenRow.expires_at).getTime() <= Date.now()) {
     return sendError(res, 'Sesi berakhir atau token tidak valid.', 401);
   }
 
+  tokenRow.last_used_at = new Date().toISOString();
   req.userId = tokenRow.user_id;
   req.authToken = rawToken;
+  req.tokenRecord = tokenRow;
+  req.tokenAbilities = Array.isArray(tokenRow.abilities) && tokenRow.abilities.length > 0 ? tokenRow.abilities : ['*'];
+  req.deviceType = tokenRow.device_type ?? 'web';
   return next();
+}
+
+function requireAbility(ability: 'finance' | 'pos') {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const abilities = req.tokenAbilities ?? [];
+    if (!tokenHasAbility(abilities, ability)) {
+      return sendError(res, 'Token perangkat ini tidak memiliki izin untuk mengakses fitur tersebut.', 403);
+    }
+    return next();
+  };
 }
 
 function formatLocalDateISO(date: Date): string {
@@ -219,24 +285,32 @@ function buildExcelHtml(title: string, rows: Array<Record<string, string | numbe
   return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${escapeHtml(title)}</title></head><body><h3>${escapeHtml(title)}</h3><table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table></body></html>`;
 }
 
-function getAllowedCorsOrigins(req: Request): Set<string> {
-  const allowed = new Set<string>(['http://localhost:3000', 'http://127.0.0.1:3000']);
-  const envOrigins = (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
-  for (const o of envOrigins) {
-    allowed.add(o.replace(/\/+$/, ''));
+function getAllowedCorsOrigins(): Set<string> {
+  const envOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter((s) => Boolean(s) && s !== '*');
+
+  if (envOrigins.length > 0) {
+    return new Set(envOrigins);
   }
-  if (process.env.APP_URL && /^https?:\/\//i.test(process.env.APP_URL) && !process.env.APP_URL.includes('MY_APP_URL')) {
-    allowed.add(process.env.APP_URL.trim().replace(/\/+$/, ''));
+
+  const fallback = new Set<string>();
+  const frontendUrl = resolveFrontendResetUrl();
+  if (frontendUrl) {
+    fallback.add(frontendUrl);
   }
-  const host = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
-  if (host) {
-    allowed.add(`http://${host}`);
-    allowed.add(`https://${host}`);
+  if (process.env.NODE_ENV !== 'production') {
+    fallback.add('http://localhost:3000');
+    fallback.add('http://127.0.0.1:3000');
+    if (process.env.APP_URL && /^https?:\/\//i.test(process.env.APP_URL) && !process.env.APP_URL.includes('MY_APP_URL')) {
+      fallback.add(process.env.APP_URL.trim().replace(/\/+$/, ''));
+    }
   }
-  return allowed;
+  return fallback;
 }
 
-async function bootstrapServer() {
+export function createApiApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '10mb' }));
@@ -247,7 +321,7 @@ async function bootstrapServer() {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
     if (origin) {
       res.setHeader('Vary', 'Origin');
-      if (getAllowedCorsOrigins(req).has(origin)) {
+      if (getAllowedCorsOrigins().has(origin)) {
         res.header('Access-Control-Allow-Origin', origin);
         res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Idempotency-Key');
         res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -265,11 +339,17 @@ async function bootstrapServer() {
 
   // ---------------- AUTH ----------------
   api.post('/auth/register', rateLimit(20, 60_000), (req, res) => {
-    const { name, email, password, family_name } = req.body ?? {};
+    if (process.env.ALLOW_REGISTRATION !== 'true') {
+      return sendError(res, 'Registrasi akun baru dinonaktifkan oleh administrator.', 403);
+    }
+
+    const { name, email, password, family_name, device_name, device_type } = req.body ?? {};
+    const parsedDeviceType = parseDeviceType(device_type);
     const errors: Record<string, string[]> = {};
     if (!name || String(name).trim().length < 2) errors.name = ['Nama lengkap minimal 2 karakter.'];
     if (!email || !String(email).includes('@')) errors.email = ['Format email tidak valid.'];
-    if (!password || String(password).length < 6) errors.password = ['Kata sandi minimal 6 karakter.'];
+    if (!password || String(password).length < 10) errors.password = ['Kata sandi minimal 10 karakter.'];
+    if (!parsedDeviceType) errors.device_type = ['Jenis perangkat harus web, mobile, atau cashier.'];
     if (Object.keys(errors).length > 0) return sendError(res, 'Validasi gagal', 422, errors);
 
     try {
@@ -292,7 +372,6 @@ async function bootstrapServer() {
         };
         state.users.push(user);
 
-        // Create default family & starter account if requested
         if (family_name) {
           const familyId = nextId(state, 'families');
           state.families.push({
@@ -313,16 +392,26 @@ async function bootstrapServer() {
         }
 
         const token = generateAuthToken();
+        const resolvedDeviceType = parsedDeviceType!;
+        const abilities = abilitiesForDeviceType(resolvedDeviceType);
+        const expiresAt = getTokenExpirationIso();
         state.tokens.push({
+          id: nextId(state, 'tokens'),
           token,
           user_id: userId,
-          device_name: 'web-dashboard',
+          device_name: typeof device_name === 'string' && device_name.trim() ? device_name.trim() : `${resolvedDeviceType}-client`,
+          device_type: resolvedDeviceType,
+          abilities,
+          last_used_at: null,
           created_at: now,
-          expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          expires_at: expiresAt,
         });
 
         return {
           token,
+          device_type: resolvedDeviceType,
+          abilities,
+          expires_at: expiresAt,
           user: serializeUser(user),
         };
       });
@@ -334,12 +423,14 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/auth/login', rateLimit(30, 60_000), (req, res) => {
-    const { email, password, device_name } = req.body ?? {};
-    if (!email || !password) {
+  api.post('/auth/login', loginRateLimit, (req, res) => {
+    const { email, password, device_name, device_type } = req.body ?? {};
+    const parsedDeviceType = parseDeviceType(device_type);
+    if (!email || !password || !parsedDeviceType) {
       return sendError(res, 'Validasi gagal', 422, {
-        email: !email ? ['Email wajib diisi.'] : [],
-        password: !password ? ['Kata sandi wajib diisi.'] : [],
+        ...(email ? {} : { email: ['Email wajib diisi.'] }),
+        ...(password ? {} : { password: ['Kata sandi wajib diisi.'] }),
+        ...(parsedDeviceType ? {} : { device_type: ['Jenis perangkat harus web, mobile, atau cashier.'] }),
       });
     }
 
@@ -351,23 +442,25 @@ async function bootstrapServer() {
       }
       const now = new Date().toISOString();
       const token = generateAuthToken();
+      const abilities = abilitiesForDeviceType(parsedDeviceType);
+      const expiresAt = getTokenExpirationIso();
       state.tokens.push({
+        id: nextId(state, 'tokens'),
         token,
         user_id: user.id,
-        device_name: device_name || 'web-dashboard',
+        device_name: typeof device_name === 'string' && device_name.trim() ? device_name.trim() : `${parsedDeviceType}-client`,
+        device_type: parsedDeviceType,
+        abilities,
+        last_used_at: null,
         created_at: now,
-        expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        expires_at: expiresAt,
       });
       return {
         token,
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          avatar_url: user.avatar_url,
-          currency: user.currency,
-          created_at: user.created_at,
-        },
+        device_type: parsedDeviceType,
+        abilities,
+        expires_at: expiresAt,
+        user: serializeUser(user),
       };
     });
 
@@ -383,6 +476,15 @@ async function bootstrapServer() {
       return sendError(res, 'Validasi gagal', 422, {
         email: ['Format email tidak valid.'],
       });
+    }
+
+    const frontendBase = resolveFrontendResetUrl();
+    if (!frontendBase) {
+      return sendError(
+        res,
+        'Tautan atur ulang kata sandi belum dapat dibuat karena FRONTEND_URL belum dikonfigurasi.',
+        503
+      );
     }
 
     const genericMessage =
@@ -405,11 +507,7 @@ async function bootstrapServer() {
         expires_at: expiresAt,
       });
 
-      const appBase =
-        process.env.APP_URL && /^https?:\/\//i.test(process.env.APP_URL) && !process.env.APP_URL.includes('MY_APP_URL')
-          ? process.env.APP_URL.replace(/\/+$/, '')
-          : 'http://localhost:3000';
-      const resetUrl = `${appBase}/reset-password?token=${encodeURIComponent(plainToken)}&email=${encodeURIComponent(emailRaw)}`;
+      const resetUrl = `${frontendBase}/reset-password?token=${encodeURIComponent(plainToken)}&email=${encodeURIComponent(emailRaw)}`;
 
       return {
         email: emailRaw,
@@ -420,7 +518,7 @@ async function bootstrapServer() {
       };
     });
 
-    if (outboxInfo) {
+    if (outboxInfo && process.env.FF_SKIP_DISK_PERSIST !== 'true') {
       try {
         const outboxDir = path.resolve(process.cwd(), '.data');
         if (!fs.existsSync(outboxDir)) {
@@ -444,7 +542,7 @@ async function bootstrapServer() {
     const errors: Record<string, string[]> = {};
     if (!emailRaw || !emailRaw.includes('@')) errors.email = ['Format email tidak valid.'];
     if (!tokenRaw || tokenRaw.length < 10) errors.token = ['Token konfirmasi wajib diisi.'];
-    if (password.length < 6) errors.password = ['Kata sandi baru minimal 6 karakter.'];
+    if (password.length < 10) errors.password = ['Kata sandi baru minimal 10 karakter.'];
     if (password !== passwordConfirmation) errors.password_confirmation = ['Konfirmasi kata sandi tidak cocok.'];
     if (Object.keys(errors).length > 0) return sendError(res, 'Validasi gagal', 422, errors);
 
@@ -482,6 +580,79 @@ async function bootstrapServer() {
     }
   });
 
+  api.put('/auth/password', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
+    const currentPassword = String(req.body?.current_password ?? '');
+    const password = String(req.body?.password ?? '');
+    const passwordConfirmation = String(req.body?.password_confirmation ?? '');
+
+    const errors: Record<string, string[]> = {};
+    if (!currentPassword) errors.current_password = ['Kata sandi saat ini wajib diisi.'];
+    if (password.length < 10) errors.password = ['Kata sandi baru minimal 10 karakter.'];
+    if (password !== passwordConfirmation) errors.password_confirmation = ['Konfirmasi kata sandi tidak cocok.'];
+    if (Object.keys(errors).length > 0) return sendError(res, 'Validasi gagal', 422, errors);
+
+    try {
+      mutateDb((state) => {
+        const user = state.users.find((u) => u.id === req.userId);
+        if (!user) throw new DomainError('Pengguna tidak ditemukan.', 404);
+        if (!verifyPassword(currentPassword, user.password_hash)) {
+          throw new DomainError('Kata sandi saat ini tidak sesuai.', 422, {
+            current_password: ['Kata sandi saat ini tidak sesuai.'],
+          });
+        }
+        user.password_hash = hashPassword(password);
+        state.tokens = state.tokens.filter((t) => t.user_id !== user.id);
+      });
+      return sendSuccess(
+        res,
+        'Kata sandi berhasil diperbarui dan semua sesi perangkat telah dicabut. Silakan masuk kembali.',
+        null
+      );
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal memperbarui kata sandi.', 500);
+    }
+  });
+
+  api.get('/auth/devices', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
+    const state = getDbState();
+    const nowMs = Date.now();
+    const devices = state.tokens
+      .filter((t) => t.user_id === req.userId && new Date(t.expires_at).getTime() > nowMs)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)
+      .map((t) => ({
+        id: t.id,
+        name: t.device_name,
+        device_type: t.device_type ?? 'web',
+        abilities: t.abilities ?? ['*'],
+        last_used_at: t.last_used_at ?? null,
+        expires_at: t.expires_at,
+        created_at: t.created_at,
+        is_current: t.token === req.authToken,
+      }));
+    return sendSuccess(res, 'Daftar perangkat aktif berhasil dimuat', devices);
+  });
+
+  api.delete('/auth/devices/:tokenId', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
+    const tokenId = Number(req.params.tokenId);
+    try {
+      mutateDb((state) => {
+        const target = state.tokens.find((t) => t.id === tokenId);
+        if (!target) {
+          throw new DomainError('Sesi perangkat tidak ditemukan.', 404);
+        }
+        if (target.user_id !== req.userId) {
+          throw new DomainError('Anda tidak memiliki izin mencabut sesi perangkat ini.', 403);
+        }
+        state.tokens = state.tokens.filter((t) => t.id !== tokenId);
+      });
+      return sendSuccess(res, 'Akses perangkat berhasil dicabut.', null);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal mencabut akses perangkat.', 500);
+    }
+  });
+
   api.post('/auth/logout', requireAuth, (req: AuthedRequest, res) => {
     mutateDb((state) => {
       state.tokens = state.tokens.filter((t) => t.token !== req.authToken);
@@ -490,34 +661,52 @@ async function bootstrapServer() {
   });
 
   api.post('/auth/refresh', requireAuth, (req: AuthedRequest, res) => {
-    const newToken = mutateDb((state) => {
+    const refreshed = mutateDb((state) => {
+      const existing = state.tokens.find((t) => t.token === req.authToken);
+      const deviceName = existing?.device_name ?? 'web-client';
+      const deviceType: DeviceType = existing?.device_type ?? 'web';
+      const abilities = existing?.abilities?.length ? [...existing.abilities] : abilitiesForDeviceType(deviceType);
+
       state.tokens = state.tokens.filter((t) => t.token !== req.authToken);
       const token = generateAuthToken();
+      const expiresAt = getTokenExpirationIso();
       state.tokens.push({
+        id: nextId(state, 'tokens'),
         token,
         user_id: req.userId!,
-        device_name: 'web-dashboard',
+        device_name: deviceName,
+        device_type: deviceType,
+        abilities,
+        last_used_at: null,
         created_at: new Date().toISOString(),
-        expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        expires_at: expiresAt,
       });
-      return token;
+      return {
+        token,
+        device_type: deviceType,
+        abilities,
+        expires_at: expiresAt,
+      };
     });
-    return sendSuccess(res, 'Token berhasil diperbarui', { token: newToken });
+    return sendSuccess(res, 'Token berhasil diperbarui', refreshed);
   });
 
   api.get('/auth/me', requireAuth, (req: AuthedRequest, res) => {
     const state = getDbState();
     const user = state.users.find((u) => u.id === req.userId);
     if (!user) return sendError(res, 'Pengguna tidak ditemukan.', 404);
-    const memberships = state.family_members.filter((m) => m.user_id === user.id);
+    const canFinance = tokenHasAbility(req.tokenAbilities ?? [], 'finance');
+    const memberships = canFinance ? state.family_members.filter((m) => m.user_id === user.id) : [];
     const families = memberships.map((m) => hydrateFamily(state, m.family_id)).filter(Boolean);
     return sendSuccess(res, 'Profil pengguna berhasil dimuat', {
       user: serializeUser(user),
       families,
+      device_type: req.deviceType ?? 'web',
+      abilities: req.tokenAbilities ?? ['*'],
     });
   });
 
-  api.put('/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/auth/me', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { name, email, phone, occupation, birth_date, address, currency } = req.body ?? {};
     const errors: Record<string, string[]> = {};
     if (name !== undefined && String(name).trim().length < 2) {
@@ -564,14 +753,14 @@ async function bootstrapServer() {
   });
 
   // ---------------- DASHBOARD ----------------
-  api.get('/dashboard/summary', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/dashboard/summary', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const summary = computeDashboardSummary(state, req.userId!, filters);
     return sendSuccess(res, 'Ringkasan dashboard berhasil dimuat', summary);
   });
 
-  api.get('/dashboard/cash-flow', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/dashboard/cash-flow', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const months = Number(req.query.months) || 6;
@@ -579,14 +768,14 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Grafik arus kas berhasil dimuat', data);
   });
 
-  api.get('/dashboard/expense-categories', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/dashboard/expense-categories', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const data = computeExpenseCategories(state, req.userId!, filters);
     return sendSuccess(res, 'Kategori pengeluaran berhasil dimuat', data);
   });
 
-  api.get('/dashboard/recent-transactions', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/dashboard/recent-transactions', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const txs = filterTransactions(state, req.userId!, filters)
@@ -596,14 +785,14 @@ async function bootstrapServer() {
   });
 
   // ---------------- FAMILIES ----------------
-  api.get('/families', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/families', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const famIds = getUserFamilyIds(state, req.userId!);
     const families = famIds.map((id) => hydrateFamily(state, id)).filter(Boolean);
     return sendSuccess(res, 'Daftar keluarga berhasil dimuat', families);
   });
 
-  api.post('/families', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/families', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { name, description, head_of_family, city, address, phone } = req.body ?? {};
     if (!name || String(name).trim().length < 2) {
       return sendError(res, 'Validasi gagal', 422, { name: ['Nama keluarga minimal 2 karakter.'] });
@@ -636,7 +825,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Keluarga berhasil dibuat', family, 201);
   });
 
-  api.get('/families/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/families/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const familyId = Number(req.params.id);
     const membership = getUserFamilyMembership(state, req.userId!, familyId);
@@ -646,7 +835,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Detail keluarga berhasil dimuat', fam);
   });
 
-  api.put('/families/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/families/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const familyId = Number(req.params.id);
     const { name, description, head_of_family, city, address, phone } = req.body ?? {};
     if (name !== undefined && String(name).trim().length < 2) {
@@ -672,7 +861,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/families/:id/members', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/families/:id/members', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const familyId = Number(req.params.id);
     const { name, email, role, relationship, can_view_private, password } = req.body ?? {};
     const errors: Record<string, string[]> = {};
@@ -680,8 +869,8 @@ async function bootstrapServer() {
       errors.email = ['Email anggota wajib valid.'];
     }
     const rawPassword = typeof password === 'string' && password.trim().length > 0 ? password : null;
-    if (rawPassword !== null && rawPassword.length < 6) {
-      errors.password = ['Password awal minimal 6 karakter.'];
+    if (rawPassword !== null && rawPassword.length < 10) {
+      errors.password = ['Password awal minimal 10 karakter.'];
     }
     if (Object.keys(errors).length > 0) {
       return sendError(res, 'Validasi gagal', 422, errors);
@@ -745,7 +934,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.patch('/families/:id/members/:memberId', requireAuth, (req: AuthedRequest, res) => {
+  api.patch('/families/:id/members/:memberId', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const familyId = Number(req.params.id);
     const memberId = Number(req.params.memberId);
     const { role, relationship, can_view_private } = req.body ?? {};
@@ -775,7 +964,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.delete('/families/:id/members/:memberId', requireAuth, (req: AuthedRequest, res) => {
+  api.delete('/families/:id/members/:memberId', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const familyId = Number(req.params.id);
     const memberId = Number(req.params.memberId);
     try {
@@ -795,7 +984,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- ACCOUNTS ----------------
-  api.get('/accounts', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/accounts', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const space = typeof req.query.space === 'string' ? req.query.space : 'all';
     const accounts = state.accounts
@@ -806,7 +995,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Daftar akun keuangan berhasil dimuat', accounts);
   });
 
-  api.post('/accounts', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/accounts', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { name, type, initial_balance, space, description, is_active } = req.body ?? {};
     const errors: Record<string, string[]> = {};
     if (!name || String(name).trim().length < 2) errors.name = ['Nama akun minimal 2 karakter.'];
@@ -843,7 +1032,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Akun keuangan berhasil ditambahkan', account, 201);
   });
 
-  api.get('/accounts/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/accounts/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const acc = state.accounts.find((a) => a.id === Number(req.params.id) && !a.deleted_at);
     if (!acc) return sendError(res, 'Akun tidak ditemukan.', 404);
@@ -851,7 +1040,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Detail akun berhasil dimuat', hydrateAccount(state, acc));
   });
 
-  api.put('/accounts/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/accounts/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const { name, type, space, description, is_active, initial_balance } = req.body ?? {};
     try {
@@ -876,7 +1065,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.delete('/accounts/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.delete('/accounts/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     try {
       mutateDb((state) => {
@@ -900,7 +1089,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/accounts/:id/transactions', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/accounts/:id/transactions', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const accountId = Number(req.params.id);
     const acc = state.accounts.find((a) => a.id === accountId && !a.deleted_at);
@@ -914,7 +1103,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- CATEGORIES ----------------
-  api.get('/categories', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/categories', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const famIds = getUserFamilyIds(state, req.userId!);
     const cats = state.categories.filter(
@@ -923,7 +1112,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Daftar kategori berhasil dimuat', cats);
   });
 
-  api.post('/categories', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/categories', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { name, type, color, icon } = req.body ?? {};
     if (!name || !['income', 'expense'].includes(type)) {
       return sendError(res, 'Validasi gagal', 422, { name: ['Nama dan jenis kategori wajib diisi.'] });
@@ -946,7 +1135,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Kategori berhasil ditambahkan', cat, 201);
   });
 
-  api.put('/categories/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/categories/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const { name, color } = req.body ?? {};
     try {
@@ -969,7 +1158,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.delete('/categories/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.delete('/categories/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     try {
       mutateDb((state) => {
@@ -990,7 +1179,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- ATTACHMENTS ----------------
-  api.post('/attachments', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/attachments', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { file_name, mime_type, content_base64 } = req.body ?? {};
     const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
     const normalizedMime = String(mime_type || '').toLowerCase().trim();
@@ -1039,7 +1228,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/attachments/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/attachments/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const state = getDbState();
     const att = state.attachments.find((a) => a.id === id);
@@ -1063,7 +1252,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- TRANSACTIONS ----------------
-  api.get('/transactions', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/transactions', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const page = Math.max(1, Number(req.query.page) || 1);
     const perPage = Math.min(100, Math.max(1, Number(req.query.per_page) || 15));
@@ -1093,7 +1282,7 @@ async function bootstrapServer() {
     });
   });
 
-  api.get('/transactions/export', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/transactions/export', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const format = req.query.format === 'excel' ? 'excel' : 'csv';
     const filtered = filterTransactions(state, req.userId!, {
@@ -1130,7 +1319,7 @@ async function bootstrapServer() {
     return res.send(buildCsvContent(rows, headers));
   });
 
-  api.post('/transactions', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/transactions', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const idemHeader = req.headers['x-idempotency-key'];
     const idempotency_key =
       (typeof idemHeader === 'string' && idemHeader) || req.body?.idempotency_key || null;
@@ -1154,7 +1343,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/transactions/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const tx = state.transactions.find((t) => t.id === Number(req.params.id) && !t.deleted_at);
     if (!tx) return sendError(res, 'Transaksi tidak ditemukan.', 404);
@@ -1162,7 +1351,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Detail transaksi berhasil dimuat', hydrateTransaction(state, tx));
   });
 
-  api.put('/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/transactions/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     try {
       const updated = mutateDb((state) =>
         updateTransaction(state, req.userId!, Number(req.params.id), req.body ?? {})
@@ -1174,7 +1363,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.delete('/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.delete('/transactions/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     try {
       mutateDb((state) => deleteTransaction(state, req.userId!, Number(req.params.id)));
       return sendSuccess(res, 'Transaksi berhasil dihapus dan saldo diperbarui', null);
@@ -1185,46 +1374,58 @@ async function bootstrapServer() {
   });
 
   // ---------------- BUDGETS ----------------
-  api.get('/budgets', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/budgets', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const data = computeBudgets(state, req.userId!, filters);
     return sendSuccess(res, 'Daftar anggaran berhasil dimuat', data);
   });
 
-  api.post('/budgets', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/budgets', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { category_id, period, month, year, space, amount_limit } = req.body ?? {};
     if (!category_id || !amount_limit || Number(amount_limit) <= 0) {
       return sendError(res, 'Validasi gagal', 422, { amount_limit: ['Kategori dan batas anggaran wajib valid.'] });
     }
-    const created = mutateDb((state) => {
-      const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
-      const now = new Date();
-      const targetMonth = period === 'yearly' ? null : (Number(month) || now.getMonth() + 1);
-      const targetYear = Number(year) || now.getFullYear();
-      const id = nextId(state, 'budgets');
-      state.budgets.push({
-        id,
-        user_id: req.userId!,
-        family_id: famId,
-        category_id: Number(category_id),
-        period: period === 'yearly' ? 'yearly' : 'monthly',
-        month: targetMonth,
-        year: targetYear,
-        space: (space || 'keluarga') as SpaceType,
-        amount_limit: Number(amount_limit),
-        created_at: new Date().toISOString(),
+    try {
+      const created = mutateDb((state) => {
+        const cat = state.categories.find((c) => c.id === Number(category_id));
+        if (!cat) {
+          throw new DomainError('Kategori anggaran tidak ditemukan.', 404);
+        }
+        if (!canUseCategory(state, req.userId!, cat)) {
+          throw new DomainError('Anda tidak memiliki akses ke kategori anggaran ini.', 403);
+        }
+        const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
+        const now = new Date();
+        const targetMonth = period === 'yearly' ? null : (Number(month) || now.getMonth() + 1);
+        const targetYear = Number(year) || now.getFullYear();
+        const id = nextId(state, 'budgets');
+        state.budgets.push({
+          id,
+          user_id: req.userId!,
+          family_id: famId,
+          category_id: Number(category_id),
+          period: period === 'yearly' ? 'yearly' : 'monthly',
+          month: targetMonth,
+          year: targetYear,
+          space: (space || 'keluarga') as SpaceType,
+          amount_limit: Number(amount_limit),
+          created_at: new Date().toISOString(),
+        });
+        return computeBudgets(state, req.userId!, {
+          month: targetMonth ?? now.getMonth() + 1,
+          year: targetYear,
+          space: 'all',
+        }).find((b) => b.id === id);
       });
-      return computeBudgets(state, req.userId!, {
-        month: targetMonth ?? now.getMonth() + 1,
-        year: targetYear,
-        space: 'all',
-      }).find((b) => b.id === id);
-    });
-    return sendSuccess(res, 'Anggaran berhasil dibuat', created, 201);
+      return sendSuccess(res, 'Anggaran berhasil dibuat', created, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal membuat anggaran.', 500);
+    }
   });
 
-  api.get('/budgets/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/budgets/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const now = new Date();
     const b = computeBudgets(state, req.userId!, {
@@ -1236,7 +1437,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Detail anggaran berhasil dimuat', b);
   });
 
-  api.put('/budgets/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/budgets/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const { amount_limit, space } = req.body ?? {};
     try {
@@ -1259,7 +1460,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.delete('/budgets/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.delete('/budgets/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     try {
       mutateDb((state) => {
@@ -1276,7 +1477,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- SAVINGS GOALS ----------------
-  api.get('/savings-goals', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/savings-goals', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const goals = state.savings_goals
       .filter((g) => canViewRecord(state, req.userId!, g))
@@ -1285,7 +1486,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Target tabungan berhasil dimuat', goals);
   });
 
-  api.post('/savings-goals', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/savings-goals', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { name, target_amount, start_date, target_date, account_id, space } = req.body ?? {};
     if (!name || !target_amount || Number(target_amount) <= 0) {
       return sendError(res, 'Validasi gagal', 422, { name: ['Nama target dan nominal wajib valid.'] });
@@ -1295,8 +1496,9 @@ async function bootstrapServer() {
         const linkedAccId = parseOptionalId(account_id);
         if (linkedAccId) {
           const acc = state.accounts.find((a) => a.id === linkedAccId && !a.deleted_at);
-          if (!acc || !canViewRecord(state, req.userId!, acc)) {
-            throw new DomainError('Akun tabungan tidak valid atau tidak dapat diakses.', 403);
+          if (!acc) throw new DomainError('Akun tabungan tidak ditemukan.', 404);
+          if (!canUseAccount(state, req.userId!, acc)) {
+            throw new DomainError('Akun tabungan tidak dapat diakses.', 403);
           }
         }
         const id = nextId(state, 'savings_goals');
@@ -1324,7 +1526,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/savings-goals/:id/contributions', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/savings-goals/:id/contributions', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     try {
       const updated = mutateDb((state) =>
         addSavingsContribution(state, req.userId!, Number(req.params.id), {
@@ -1341,7 +1543,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/savings-goals/:id/history', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/savings-goals/:id/history', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const goal = hydrateSavingsGoal(state, Number(req.params.id));
     if (!goal) return sendError(res, 'Target tabungan tidak ditemukan.', 404);
@@ -1350,7 +1552,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- EMERGENCY FUNDS ----------------
-  api.get('/emergency-funds', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/emergency-funds', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const funds = state.emergency_funds
       .filter((f) => canViewRecord(state, req.userId!, f))
@@ -1359,7 +1561,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Data dana darurat berhasil dimuat', funds);
   });
 
-  api.post('/emergency-funds', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/emergency-funds', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { name, target_amount, space, account_ids } = req.body ?? {};
     if (!name || !target_amount || Number(target_amount) <= 0) {
       return sendError(res, 'Validasi gagal', 422, { target_amount: ['Target dana darurat wajib diisi.'] });
@@ -1369,8 +1571,9 @@ async function bootstrapServer() {
         const requestedIds = Array.isArray(account_ids) ? account_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
         for (const accId of requestedIds) {
           const acc = state.accounts.find((a) => a.id === accId && !a.deleted_at);
-          if (!acc || !canViewRecord(state, req.userId!, acc)) {
-            throw new DomainError('Salah satu akun dana darurat tidak valid atau tidak dapat diakses.', 403);
+          if (!acc) throw new DomainError('Akun dana darurat tidak ditemukan.', 404);
+          if (!canUseAccount(state, req.userId!, acc)) {
+            throw new DomainError('Salah satu akun dana darurat tidak dapat diakses.', 403);
           }
         }
         const id = nextId(state, 'emergency_funds');
@@ -1395,7 +1598,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.put('/emergency-funds/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/emergency-funds/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const { name, target_amount, account_ids } = req.body ?? {};
     try {
@@ -1407,8 +1610,9 @@ async function bootstrapServer() {
           const requestedIds = account_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
           for (const accId of requestedIds) {
             const acc = state.accounts.find((a) => a.id === accId && !a.deleted_at);
-            if (!acc || !canViewRecord(state, req.userId!, acc)) {
-              throw new DomainError('Salah satu akun dana darurat tidak valid atau tidak dapat diakses.', 403);
+            if (!acc) throw new DomainError('Akun dana darurat tidak ditemukan.', 404);
+            if (!canUseAccount(state, req.userId!, acc)) {
+              throw new DomainError('Salah satu akun dana darurat tidak dapat diakses.', 403);
             }
           }
           f.account_ids = requestedIds;
@@ -1424,7 +1628,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/emergency-funds/:id/transactions', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/emergency-funds/:id/transactions', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     try {
       const updated = mutateDb((state) =>
         addEmergencyFundTransaction(state, req.userId!, Number(req.params.id), {
@@ -1443,7 +1647,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- INVESTMENTS ----------------
-  api.get('/investments', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/investments', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const list = state.investments
       .filter((i) => canViewRecord(state, req.userId!, i))
@@ -1452,7 +1656,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Portofolio investasi berhasil dimuat', list);
   });
 
-  api.post('/investments', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/investments', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const {
       name,
       platform,
@@ -1486,11 +1690,13 @@ async function bootstrapServer() {
         const totalCost = Math.round(qty * buyPrice * 100) / 100;
         const now = new Date().toISOString();
 
-        // Buying an investment moves cash from source account without counting as consumptive expense
         if (sourceAccountId) {
           const src = state.accounts.find((a) => a.id === sourceAccountId && !a.deleted_at);
-          if (!src || !canViewRecord(state, req.userId!, src)) {
+          if (!src) {
             throw new DomainError('Akun sumber tidak ditemukan.', 404);
+          }
+          if (!canUseAccount(state, req.userId!, src)) {
+            throw new DomainError('Anda tidak memiliki akses ke akun sumber ini.', 403);
           }
           if (src.current_balance < totalCost) {
             throw new DomainError('Saldo akun sumber tidak mencukupi untuk pembelian investasi.', 422);
@@ -1549,7 +1755,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/investments/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/investments/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const inv = hydrateInvestment(state, Number(req.params.id));
     if (!inv) return sendError(res, 'Investasi tidak ditemukan.', 404);
@@ -1557,7 +1763,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Detail investasi berhasil dimuat', inv);
   });
 
-  api.put('/investments/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/investments/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const { current_market_price, platform, name, asset_code } = req.body ?? {};
     try {
@@ -1588,7 +1794,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/investments/:id/transactions', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/investments/:id/transactions', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     const { type, units, price_per_unit, account_id, transaction_date, notes } = req.body ?? {};
     const qty = roundToPrecision(parseFlexibleNumber(units), 8);
@@ -1676,7 +1882,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- BILLS ----------------
-  api.get('/bills', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/bills', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const bills = state.bills
       .filter((b) => canViewRecord(state, req.userId!, b))
@@ -1685,7 +1891,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Daftar tagihan berhasil dimuat', bills);
   });
 
-  api.post('/bills', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/bills', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { name, category_id, account_id, amount, due_date, frequency, space, reminder_days_before } = req.body ?? {};
     if (!name || !amount || Number(amount) <= 0 || !due_date) {
       return sendError(res, 'Validasi gagal', 422, { name: ['Nama, nominal, dan tanggal jatuh tempo wajib diisi.'] });
@@ -1695,9 +1901,16 @@ async function bootstrapServer() {
         const linkedAccId = parseOptionalId(account_id);
         if (linkedAccId) {
           const acc = state.accounts.find((a) => a.id === linkedAccId && !a.deleted_at);
-          if (!acc || !canViewRecord(state, req.userId!, acc)) {
-            throw new DomainError('Akun tagihan tidak valid atau tidak dapat diakses.', 403);
+          if (!acc) throw new DomainError('Akun tagihan tidak ditemukan.', 404);
+          if (!canUseAccount(state, req.userId!, acc)) {
+            throw new DomainError('Akun tagihan tidak dapat diakses.', 403);
           }
+        }
+        const resolvedCatId = parseOptionalId(category_id) ?? 11;
+        const cat = state.categories.find((c) => c.id === resolvedCatId);
+        if (!cat) throw new DomainError('Kategori tagihan tidak ditemukan.', 404);
+        if (!canUseCategory(state, req.userId!, cat)) {
+          throw new DomainError('Kategori tagihan tidak dapat diakses.', 403);
         }
         const id = nextId(state, 'bills');
         const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
@@ -1705,7 +1918,7 @@ async function bootstrapServer() {
           id,
           user_id: req.userId!,
           family_id: famId,
-          category_id: category_id ? Number(category_id) : 11,
+          category_id: resolvedCatId,
           account_id: linkedAccId,
           name: String(name).trim(),
           amount: Number(amount),
@@ -1725,23 +1938,35 @@ async function bootstrapServer() {
     }
   });
 
-  api.put('/bills/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/bills/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
     try {
       const updated = mutateDb((state) => {
         const bill = state.bills.find((b) => b.id === id);
         if (!bill) throw new DomainError('Tagihan tidak ditemukan.', 404);
         if (!canWriteRecord(state, req.userId!, bill)) throw new DomainError('Akses ditolak.', 403);
-        const { name, amount, due_date, frequency, status, account_id } = req.body ?? {};
+        const { name, amount, due_date, frequency, status, account_id, category_id } = req.body ?? {};
         if (account_id !== undefined) {
           const linkedAccId = parseOptionalId(account_id);
           if (linkedAccId) {
             const acc = state.accounts.find((a) => a.id === linkedAccId && !a.deleted_at);
-            if (!acc || !canViewRecord(state, req.userId!, acc)) {
-              throw new DomainError('Akun tagihan tidak valid atau tidak dapat diakses.', 403);
+            if (!acc) throw new DomainError('Akun tagihan tidak ditemukan.', 404);
+            if (!canUseAccount(state, req.userId!, acc)) {
+              throw new DomainError('Akun tagihan tidak dapat diakses.', 403);
             }
           }
           bill.account_id = linkedAccId;
+        }
+        if (category_id !== undefined) {
+          const nextCatId = parseOptionalId(category_id);
+          if (nextCatId) {
+            const cat = state.categories.find((c) => c.id === nextCatId);
+            if (!cat) throw new DomainError('Kategori tagihan tidak ditemukan.', 404);
+            if (!canUseCategory(state, req.userId!, cat)) {
+              throw new DomainError('Kategori tagihan tidak dapat diakses.', 403);
+            }
+          }
+          bill.category_id = nextCatId;
         }
         if (name) bill.name = String(name).trim();
         if (amount !== undefined) bill.amount = Number(amount);
@@ -1757,7 +1982,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/bills/:id/payments', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/bills/:id/payments', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const { account_id, amount_paid, paid_date, notes } = req.body ?? {};
     if (!account_id || !amount_paid || Number(amount_paid) <= 0) {
       return sendError(res, 'Validasi pembayaran tagihan gagal.', 422);
@@ -1779,7 +2004,7 @@ async function bootstrapServer() {
   });
 
   // ---------------- NOTIFICATIONS ----------------
-  api.get('/notifications', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/notifications', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const list = state.notifications
       .filter((n) => n.user_id === req.userId)
@@ -1787,22 +2012,33 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Notifikasi berhasil dimuat', list);
   });
 
-  api.post('/notifications/:id/read', requireAuth, (req: AuthedRequest, res) => {
-    mutateDb((state) => {
-      const notif = state.notifications.find((n) => n.id === Number(req.params.id) && n.user_id === req.userId);
-      if (notif) notif.is_read = true;
-    });
-    return sendSuccess(res, 'Notifikasi ditandai sudah dibaca', null);
+  api.post('/notifications/:id/read', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
+    try {
+      mutateDb((state) => {
+        const notif = state.notifications.find((n) => n.id === Number(req.params.id));
+        if (!notif) {
+          throw new DomainError('Notifikasi tidak ditemukan.', 404);
+        }
+        if (notif.user_id !== req.userId) {
+          throw new DomainError('Anda tidak memiliki akses ke notifikasi ini.', 403);
+        }
+        notif.is_read = true;
+      });
+      return sendSuccess(res, 'Notifikasi ditandai sudah dibaca', null);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status);
+      return sendError(res, 'Gagal memperbarui notifikasi.', 500);
+    }
   });
 
   // ---------------- METADATA & REPORTS ----------------
-  api.get('/meta/years', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/meta/years', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const meta = computeAvailableYears(state, req.userId!);
     return sendSuccess(res, 'Rentang tahun tersedia berhasil dimuat', meta);
   });
 
-  api.get('/reports/monthly', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/reports/monthly', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const summary = computeDashboardSummary(state, req.userId!, filters);
@@ -1817,7 +2053,7 @@ async function bootstrapServer() {
     });
   });
 
-  api.get('/reports/yearly', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/reports/yearly', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const year = Number(req.query.year) || new Date().getFullYear();
     const space = (req.query.space as SpaceType | 'all') || 'all';
@@ -1850,7 +2086,7 @@ async function bootstrapServer() {
     });
   });
 
-  api.get('/reports/multi-year', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/reports/multi-year', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const nowYear = new Date().getFullYear();
     const yearsMeta = computeAvailableYears(state, req.userId!);
@@ -1872,7 +2108,7 @@ async function bootstrapServer() {
     });
   });
 
-  api.get('/reports/cash-flow', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/reports/cash-flow', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const months = Number(req.query.months) || 12;
@@ -1880,7 +2116,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Laporan arus kas berhasil dimuat', data);
   });
 
-  api.get('/reports/expenses', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/reports/expenses', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const categories = computeExpenseCategories(state, req.userId!, filters);
@@ -1893,7 +2129,7 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Laporan pengeluaran berhasil dimuat', { categories, transactions });
   });
 
-  api.get('/reports/income', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/reports/income', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const filters = parseFilters(req.query);
     const transactions = filterTransactions(state, req.userId!, {
@@ -2039,7 +2275,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/businesses', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/businesses', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const now = new Date();
     const month = Number(req.query.month) || now.getMonth() + 1;
@@ -2054,19 +2290,25 @@ async function bootstrapServer() {
     return sendSuccess(res, 'Daftar usaha berhasil dimuat', list);
   });
 
-  api.post('/businesses', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/businesses', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const body = req.body ?? {};
     try {
+      const allowBankLink = tokenHasAbility(req.tokenAbilities ?? [], 'finance');
       const business = mutateDb((state) =>
-        createBusiness(state, req.userId!, {
-          name: String(body.name ?? ''),
-          category: typeof body.category === 'string' ? body.category : undefined,
-          description: typeof body.description === 'string' ? body.description : null,
-          initial_capital: parseFlexibleNumber(body.initial_capital ?? 0) || 0,
-          source_account_id: parseOptionalId(body.source_account_id),
-          qris_merchant_name: typeof body.qris_merchant_name === 'string' ? body.qris_merchant_name : null,
-          qris_static_payload: typeof body.qris_static_payload === 'string' ? body.qris_static_payload : null,
-        })
+        createBusiness(
+          state,
+          req.userId!,
+          {
+            name: String(body.name ?? ''),
+            category: typeof body.category === 'string' ? body.category : undefined,
+            description: typeof body.description === 'string' ? body.description : null,
+            initial_capital: parseFlexibleNumber(body.initial_capital ?? 0) || 0,
+            source_account_id: parseOptionalId(body.source_account_id),
+            qris_merchant_name: typeof body.qris_merchant_name === 'string' ? body.qris_merchant_name : null,
+            qris_static_payload: typeof body.qris_static_payload === 'string' ? body.qris_static_payload : null,
+          },
+          { allowBankAccountLink: allowBankLink }
+        )
       );
       return sendSuccess(res, 'Usaha baru berhasil ditambahkan', business, 201);
     } catch (err) {
@@ -2075,7 +2317,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/businesses/:id', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const state = getDbState();
     const now = new Date();
     const month = Number(req.query.month) || now.getMonth() + 1;
@@ -2090,7 +2332,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.put('/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/businesses/:id', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const body = req.body ?? {};
     try {
       const business = mutateDb((state) =>
@@ -2131,7 +2373,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.delete('/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
+  api.delete('/businesses/:id', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     try {
       mutateDb((state) => {
         deleteBusiness(state, req.userId!, Number(req.params.id));
@@ -2143,7 +2385,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/businesses/:id/products', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/businesses/:id/products', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
       assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
@@ -2158,7 +2400,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/businesses/:id/products', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/businesses/:id/products', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const body = req.body ?? {};
     try {
       const product = mutateDb((state) =>
@@ -2183,7 +2425,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.put('/businesses/:id/products/:productId', requireAuth, (req: AuthedRequest, res) => {
+  api.put('/businesses/:id/products/:productId', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const body = req.body ?? {};
     try {
       const product = mutateDb((state) =>
@@ -2215,7 +2457,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.delete('/businesses/:id/products/:productId', requireAuth, (req: AuthedRequest, res) => {
+  api.delete('/businesses/:id/products/:productId', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     try {
       mutateDb((state) =>
         deleteBusinessProduct(state, req.userId!, Number(req.params.id), Number(req.params.productId))
@@ -2227,7 +2469,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/businesses/:id/orders', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/businesses/:id/orders', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
       assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
@@ -2245,7 +2487,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/businesses/:id/orders', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/businesses/:id/orders', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const body = req.body ?? {};
     const idemKey =
       (typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : null) ||
@@ -2277,7 +2519,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/businesses/:id/orders/:orderId', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/businesses/:id/orders/:orderId', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
       assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
@@ -2292,7 +2534,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/businesses/:id/orders/:orderId/confirm-payment', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/businesses/:id/orders/:orderId/confirm-payment', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const confirmedBy =
       typeof req.body?.confirmed_by === 'string' && req.body.confirmed_by.trim()
         ? req.body.confirmed_by.trim()
@@ -2320,7 +2562,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/businesses/:id/orders/:orderId/cancel', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/businesses/:id/orders/:orderId/cancel', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     try {
       const order = mutateDb((state) =>
         cancelPosOrder(state, req.userId!, Number(req.params.id), Number(req.params.orderId))
@@ -2332,7 +2574,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/businesses/:id/ledger', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/businesses/:id/ledger', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
       assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
@@ -2347,18 +2589,25 @@ async function bootstrapServer() {
     }
   });
 
-  api.post('/businesses/:id/ledger', requireAuth, (req: AuthedRequest, res) => {
+  api.post('/businesses/:id/ledger', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const body = req.body ?? {};
     try {
+      const allowBankLink = tokenHasAbility(req.tokenAbilities ?? [], 'finance');
       const result = mutateDb((state) =>
-        createBusinessLedgerEntry(state, req.userId!, Number(req.params.id), {
-          type: body.type,
-          amount: parseFlexibleNumber(body.amount) || 0,
-          entry_date: String(body.entry_date || getNowTodayISO()),
-          category: String(body.category || ''),
-          notes: typeof body.notes === 'string' ? body.notes : null,
-          account_id: parseOptionalId(body.account_id),
-        })
+        createBusinessLedgerEntry(
+          state,
+          req.userId!,
+          Number(req.params.id),
+          {
+            type: body.type,
+            amount: parseFlexibleNumber(body.amount) || 0,
+            entry_date: String(body.entry_date || getNowTodayISO()),
+            category: String(body.category || ''),
+            notes: typeof body.notes === 'string' ? body.notes : null,
+            account_id: parseOptionalId(body.account_id),
+          },
+          { allowBankAccountLink: allowBankLink }
+        )
       );
       return sendSuccess(res, 'Catatan kas usaha berhasil disimpan', result, 201);
     } catch (err) {
@@ -2367,7 +2616,7 @@ async function bootstrapServer() {
     }
   });
 
-  api.get('/businesses/:id/audit-logs', requireAuth, (req: AuthedRequest, res) => {
+  api.get('/businesses/:id/audit-logs', requireAuth, requireAbility('pos'), (req: AuthedRequest, res) => {
     const state = getDbState();
     try {
       const logs = listBusinessAuditLogs(state, req.userId!, Number(req.params.id));
@@ -2378,8 +2627,27 @@ async function bootstrapServer() {
     }
   });
 
+  // Default deny for any other route inside /api/v1
+  api.use(requireAuth, requireAbility('finance'), (_req, res) => {
+    return sendError(res, 'Endpoint tidak ditemukan.', 404);
+  });
+
   app.use('/api/v1', api);
 
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof DomainError) {
+      return sendError(res, err.message, err.status, err.errors);
+    }
+    const showDetails = process.env.APP_DEBUG === 'true' && process.env.NODE_ENV !== 'production';
+    const message = showDetails && err instanceof Error ? err.message : 'Terjadi kesalahan pada server.';
+    return sendError(res, message, 500);
+  });
+
+  return app;
+}
+
+async function bootstrapServer() {
+  const app = createApiApp();
   const httpServer = http.createServer(app);
 
   // Vite middleware in dev, static dist in production
@@ -2406,4 +2674,11 @@ async function bootstrapServer() {
   });
 }
 
-bootstrapServer();
+const isMainModule =
+  typeof process !== 'undefined' &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  void bootstrapServer();
+}

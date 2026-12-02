@@ -11,7 +11,7 @@ return [
 
     'guard' => ['web'],
 
-    'expiration' => env('SANCTUM_TOKEN_EXPIRATION', null),
+    'expiration' => max(1, (int) env('SANCTUM_TOKEN_EXPIRATION', 10080)),
 
     'token_prefix' => env('SANCTUM_TOKEN_PREFIX', ''),
 

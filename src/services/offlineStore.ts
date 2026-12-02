@@ -1,9 +1,14 @@
-import type { Family, User } from '../types/finance';
+import type { DeviceType, Family, User } from '../types/finance';
 import {
   normalizeMobileSnapshot,
   type MobileDataSnapshot,
   type OfflineSyncOperation,
 } from '../utils/offlineQueue';
+import {
+  normalizePosSnapshot,
+  type PosDataSnapshot,
+  type PosOfflineOperation,
+} from '../utils/posOffline';
 
 const DB_NAME = 'family_finance_offline_db';
 const STORE_NAME = 'kv';
@@ -12,6 +17,8 @@ const DB_VERSION = 1;
 const AUTH_SESSION_KEY = 'auth:session';
 const snapshotKey = (userId: number) => `cache:${userId}:snapshot`;
 const queueKey = (userId: number) => `queue:${userId}:ops`;
+const posSnapshotKey = (userId: number) => `pos-cache:${userId}:snapshot`;
+const posQueueKey = (userId: number) => `pos-queue:${userId}:ops`;
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -97,12 +104,30 @@ async function idbRemove(key: string): Promise<void> {
   }
 }
 
+export interface CachedAuthSession {
+  user: User;
+  families: Family[];
+  device_type?: DeviceType;
+  abilities?: string[];
+  savedAt: string;
+}
+
 export const offlineStore = {
-  async saveAuthSession(user: User, families: Family[]): Promise<void> {
-    await idbSet(AUTH_SESSION_KEY, { user, families, savedAt: new Date().toISOString() });
+  async saveAuthSession(
+    user: User,
+    families: Family[],
+    extra?: { device_type?: DeviceType; abilities?: string[] }
+  ): Promise<void> {
+    await idbSet(AUTH_SESSION_KEY, {
+      user,
+      families,
+      device_type: extra?.device_type ?? 'web',
+      abilities: extra?.abilities ?? ['*'],
+      savedAt: new Date().toISOString(),
+    });
   },
-  async loadAuthSession(): Promise<{ user: User; families: Family[]; savedAt: string } | null> {
-    return idbGet<{ user: User; families: Family[]; savedAt: string }>(AUTH_SESSION_KEY);
+  async loadAuthSession(): Promise<CachedAuthSession | null> {
+    return idbGet<CachedAuthSession>(AUTH_SESSION_KEY);
   },
   async clearAuthSession(): Promise<void> {
     await idbRemove(AUTH_SESSION_KEY);
@@ -124,7 +149,28 @@ export const offlineStore = {
     return Array.isArray(found) ? found : [];
   },
 
+  async savePosSnapshot(userId: number, snapshot: PosDataSnapshot): Promise<void> {
+    await idbSet(posSnapshotKey(userId), snapshot);
+  },
+  async loadPosSnapshot(userId: number): Promise<PosDataSnapshot> {
+    const found = await idbGet<Partial<PosDataSnapshot>>(posSnapshotKey(userId));
+    return normalizePosSnapshot(found);
+  },
+
+  async savePosQueue(userId: number, ops: PosOfflineOperation[]): Promise<void> {
+    await idbSet(posQueueKey(userId), ops);
+  },
+  async loadPosQueue(userId: number): Promise<PosOfflineOperation[]> {
+    const found = await idbGet<PosOfflineOperation[]>(posQueueKey(userId));
+    return Array.isArray(found) ? found : [];
+  },
+
   async clearUserData(userId: number): Promise<void> {
-    await Promise.all([idbRemove(snapshotKey(userId)), idbRemove(queueKey(userId))]);
+    await Promise.all([
+      idbRemove(snapshotKey(userId)),
+      idbRemove(queueKey(userId)),
+      idbRemove(posSnapshotKey(userId)),
+      idbRemove(posQueueKey(userId)),
+    ]);
   },
 };

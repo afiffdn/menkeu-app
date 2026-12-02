@@ -6,6 +6,7 @@ use App\Http\Resources\FamilyResource;
 use App\Http\Resources\UserResource;
 use App\Models\Family;
 use App\Models\FamilyMember;
+use App\Models\PersonalAccessToken;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -16,20 +17,34 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends ApiController
 {
     public function register(Request $request): JsonResponse
     {
+        if (! config('app.allow_registration')) {
+            return $this->error('Registrasi publik dinonaktifkan.', 403);
+        }
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'min:2', 'max:120'],
             'email' => ['required', 'email', 'unique:users,email'],
-            'password' => ['required', 'string', 'min:6'],
+            'password' => ['required', 'string', 'min:10'],
             'family_name' => ['nullable', 'string', 'max:120'],
+            'device_name' => ['nullable', 'string', 'max:60'],
+            'device_type' => ['nullable', Rule::in(['web', 'mobile', 'cashier'])],
         ]);
 
-        $result = DB::transaction(function () use ($validated) {
+        $deviceType = $validated['device_type'] ?? 'web';
+        $deviceName = trim((string) ($validated['device_name'] ?? '')) ?: match ($deviceType) {
+            'cashier' => 'pos-cashier',
+            'mobile' => 'mobile-app',
+            default => 'web-dashboard',
+        };
+
+        $result = DB::transaction(function () use ($validated, $deviceName, $deviceType) {
             $user = User::query()->create([
                 'name' => $validated['name'],
                 'email' => strtolower($validated['email']),
@@ -51,9 +66,12 @@ class AuthController extends ApiController
                 ]);
             }
 
-            $token = $user->createToken('web-dashboard')->plainTextToken;
+            $issued = $this->issueToken($user, $deviceName, $deviceType);
 
-            return ['token' => $token, 'user' => new UserResource($user)];
+            return [
+                ...$issued,
+                'user' => new UserResource($user),
+            ];
         });
 
         return $this->success('Registrasi berhasil', $result, 201);
@@ -65,9 +83,10 @@ class AuthController extends ApiController
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],
             'device_name' => ['nullable', 'string', 'max:60'],
+            'device_type' => ['nullable', Rule::in(['web', 'mobile', 'cashier'])],
         ]);
 
-        $user = User::query()->where('email', strtolower($validated['email']))->first();
+        $user = User::query()->where('email', strtolower(trim($validated['email'])))->first();
 
         if (! $user || ! Hash::check($validated['password'], $user->password)) {
             throw ValidationException::withMessages([
@@ -75,10 +94,17 @@ class AuthController extends ApiController
             ]);
         }
 
-        $token = $user->createToken($validated['device_name'] ?? 'web-dashboard')->plainTextToken;
+        $deviceType = $validated['device_type'] ?? 'web';
+        $deviceName = trim((string) ($validated['device_name'] ?? '')) ?: match ($deviceType) {
+            'cashier' => 'pos-cashier',
+            'mobile' => 'mobile-app',
+            default => 'web-dashboard',
+        };
+
+        $issued = $this->issueToken($user, $deviceName, $deviceType);
 
         return $this->success('Login berhasil', [
-            'token' => $token,
+            ...$issued,
             'user' => new UserResource($user),
         ]);
     }
@@ -93,19 +119,38 @@ class AuthController extends ApiController
     public function refresh(Request $request): JsonResponse
     {
         $user = $request->user();
-        $user->currentAccessToken()?->delete();
-        $token = $user->createToken('refresh-token')->plainTextToken;
+        $currentToken = $user->currentAccessToken();
 
-        return $this->success('Token berhasil diperbarui', ['token' => $token]);
+        $deviceType = ($currentToken instanceof PersonalAccessToken && in_array($currentToken->device_type, ['web', 'mobile', 'cashier'], true))
+            ? $currentToken->device_type
+            : 'web';
+        $deviceName = $currentToken?->name ?: 'refresh-token';
+        $abilities = is_array($currentToken?->abilities) && ! empty($currentToken->abilities)
+            ? $currentToken->abilities
+            : ($deviceType === 'cashier' ? ['pos'] : ['*']);
+
+        $currentToken?->delete();
+
+        $issued = $this->issueToken($user, $deviceName, $deviceType, $abilities);
+
+        return $this->success('Token berhasil diperbarui', $issued);
     }
 
     public function me(Request $request): JsonResponse
     {
-        $user = $request->user()->load('families.members.user');
+        $user = $request->user();
+        $currentToken = $user->currentAccessToken();
+        $canFinance = $currentToken === null || $user->tokenCan('finance');
+
+        if ($canFinance) {
+            $user->load('families.members.user');
+        }
 
         return $this->success('Profil pengguna berhasil dimuat', [
             'user' => new UserResource($user),
-            'families' => FamilyResource::collection($user->families),
+            'families' => $canFinance ? FamilyResource::collection($user->families) : [],
+            'device_type' => $currentToken instanceof PersonalAccessToken ? $currentToken->device_type : 'web',
+            'abilities' => $currentToken?->abilities ?? ['*'],
         ]);
     }
 
@@ -134,6 +179,79 @@ class AuthController extends ApiController
         return $this->success('Profil berhasil diperbarui', new UserResource($user->fresh()));
     }
 
+    public function changePassword(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        $validated = $request->validate([
+            'current_password' => ['required', 'string'],
+            'password' => ['required', 'string', 'min:10', 'confirmed'],
+        ]);
+
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            throw ValidationException::withMessages([
+                'current_password' => ['Kata sandi saat ini tidak sesuai.'],
+            ]);
+        }
+
+        DB::transaction(function () use ($user, $validated) {
+            $user->update([
+                'password' => Hash::make($validated['password']),
+            ]);
+            $user->tokens()->delete();
+        });
+
+        return $this->success('Kata sandi berhasil diubah dan semua sesi perangkat telah dicabut.');
+    }
+
+    public function devices(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $currentToken = $user->currentAccessToken();
+        $currentTokenId = $currentToken instanceof PersonalAccessToken ? $currentToken->id : null;
+
+        $tokens = PersonalAccessToken::query()
+            ->where('tokenable_type', User::class)
+            ->where('tokenable_id', $user->id)
+            ->where(function ($q) {
+                $q->whereNull('expires_at')->orWhere('expires_at', '>', now());
+            })
+            ->orderByDesc('last_used_at')
+            ->orderByDesc('id')
+            ->get()
+            ->map(fn (PersonalAccessToken $t) => [
+                'id' => $t->id,
+                'name' => $t->name,
+                'device_type' => $t->device_type ?? 'web',
+                'abilities' => $t->abilities ?? ['*'],
+                'last_used_at' => $t->last_used_at?->toIso8601String(),
+                'expires_at' => $t->expires_at?->toIso8601String(),
+                'created_at' => $t->created_at?->toIso8601String(),
+                'is_current' => $currentTokenId !== null && (int) $t->id === (int) $currentTokenId,
+            ])
+            ->values();
+
+        return $this->success('Daftar perangkat aktif berhasil dimuat', $tokens);
+    }
+
+    public function revokeDevice(Request $request, int $tokenId): JsonResponse
+    {
+        $user = $request->user();
+        $token = PersonalAccessToken::query()->find($tokenId);
+
+        if (! $token) {
+            return $this->error('Perangkat atau token tidak ditemukan.', 404);
+        }
+
+        if ($token->tokenable_type !== User::class || (int) $token->tokenable_id !== (int) $user->id) {
+            return $this->error('Anda tidak memiliki izin mencabut token perangkat ini.', 403);
+        }
+
+        $token->delete();
+
+        return $this->success('Sesi perangkat berhasil dicabut.');
+    }
+
     public function forgotPassword(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -149,6 +267,16 @@ class AuthController extends ApiController
             return $this->success($genericMessage);
         }
 
+        try {
+            $frontendUrl = $this->resolveFrontendUrl();
+        } catch (\Throwable $e) {
+            Log::error('FRONTEND_URL belum dikonfigurasi untuk tautan reset password', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return $this->error('Layanan atur ulang kata sandi belum dikonfigurasi di server.', 503);
+        }
+
         $plainToken = Str::random(64);
 
         DB::table('password_reset_tokens')->updateOrInsert(
@@ -159,7 +287,6 @@ class AuthController extends ApiController
             ]
         );
 
-        $frontendUrl = $this->resolveFrontendUrl();
         $resetUrl = $frontendUrl.'/reset-password?token='.urlencode($plainToken).'&email='.urlencode($email);
 
         $safeName = e($user->name);
@@ -277,7 +404,7 @@ HTML;
         $validated = $request->validate([
             'email' => ['required', 'email'],
             'token' => ['required', 'string', 'min:10'],
-            'password' => ['required', 'string', 'min:6', 'confirmed'],
+            'password' => ['required', 'string', 'min:10', 'confirmed'],
         ]);
 
         $email = strtolower(trim($validated['email']));
@@ -312,20 +439,38 @@ HTML;
         return $this->success('Kata sandi berhasil diperbarui. Silakan masuk dengan kata sandi baru Anda.');
     }
 
+    private function issueToken(User $user, string $deviceName, string $deviceType, ?array $forcedAbilities = null): array
+    {
+        $abilities = $forcedAbilities ?? ($deviceType === 'cashier' ? ['pos'] : ['*']);
+        $expiresAt = now()->addMinutes($this->tokenExpirationMinutes());
+        $newAccessToken = $user->createToken($deviceName, $abilities, $expiresAt);
+
+        if ($newAccessToken->accessToken instanceof PersonalAccessToken) {
+            $newAccessToken->accessToken->forceFill(['device_type' => $deviceType])->save();
+        }
+
+        return [
+            'token' => $newAccessToken->plainTextToken,
+            'device_type' => $deviceType,
+            'abilities' => $abilities,
+            'expires_at' => $expiresAt->toIso8601String(),
+        ];
+    }
+
+    private function tokenExpirationMinutes(): int
+    {
+        $configured = (int) config('sanctum.expiration', 10080);
+
+        return $configured > 0 ? $configured : 10080;
+    }
+
     private function resolveFrontendUrl(): string
     {
         $configured = trim((string) config('app.frontend_url', ''));
-        if ($configured !== '') {
-            return rtrim($configured, '/');
+        if ($configured === '' || (! str_starts_with($configured, 'https://') && ! str_starts_with($configured, 'http://'))) {
+            throw new \RuntimeException('FRONTEND_URL must be configured with an http:// or https:// URL.');
         }
 
-        $origins = array_filter(array_map('trim', (array) config('cors.allowed_origins', [])));
-        foreach ($origins as $origin) {
-            if (str_starts_with($origin, 'https://') || str_starts_with($origin, 'http://')) {
-                return rtrim($origin, '/');
-            }
-        }
-
-        return rtrim((string) config('app.url', 'http://localhost:5173'), '/');
+        return rtrim($configured, '/');
     }
 }

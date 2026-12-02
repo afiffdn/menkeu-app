@@ -38,12 +38,8 @@ class TransactionService
         return DB::transaction(function () use ($user, $data, $idemKey) {
             $account = Account::query()->whereKey($data['account_id'])->lockForUpdate()->firstOrFail();
 
-            if (! $this->policy->view($user, $account) || ! $account->is_active) {
+            if (! $this->policy->useAccount($user, $account)) {
                 throw new AccessDeniedHttpException('Anda tidak memiliki akses ke akun asal ini atau akun tidak aktif.');
-            }
-
-            if (! $this->policy->canCreateInFamily($user, $account->family_id)) {
-                throw new AccessDeniedHttpException('Role Viewer hanya memiliki akses lihat dan tidak dapat mencatat transaksi.');
             }
 
             $attachmentId = $data['attachment_id'] ?? null;
@@ -68,12 +64,20 @@ class TransactionService
                     ]);
                 }
                 $toAccount = Account::query()->whereKey($data['to_account_id'])->lockForUpdate()->firstOrFail();
-                if (! $this->policy->view($user, $toAccount) || ! $toAccount->is_active) {
+                if (! $this->policy->useAccount($user, $toAccount)) {
                     throw new AccessDeniedHttpException('Akun tujuan tidak valid atau tidak aktif.');
                 }
             } else {
                 $category = Category::query()->find($data['category_id'] ?? null);
-                if (! $category || $category->type !== $type) {
+                if (! $category) {
+                    throw ValidationException::withMessages([
+                        'category_id' => ['Kategori tidak ditemukan.'],
+                    ]);
+                }
+                if (! $this->policy->useCategory($user, $category)) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki izin menggunakan kategori ini.');
+                }
+                if ($category->type !== $type) {
                     throw ValidationException::withMessages([
                         'category_id' => ['Kategori tidak sesuai dengan jenis transaksi.'],
                     ]);
@@ -131,11 +135,12 @@ class TransactionService
 
             $newAccountId = (int) ($data['account_id'] ?? $transaction->account_id);
             $newAccount = Account::query()->whereKey($newAccountId)->lockForUpdate()->firstOrFail();
-            if (! $this->policy->view($user, $newAccount) || ($newAccountId !== (int) $oldAccountId && ! $newAccount->is_active)) {
-                throw new AccessDeniedHttpException('Anda tidak memiliki akses ke akun asal ini atau akun tidak aktif.');
-            }
-            if (! $this->policy->canCreateInFamily($user, $newAccount->family_id)) {
-                throw new AccessDeniedHttpException('Anda tidak memiliki izin mencatat pada keluarga akun ini.');
+            if ($newAccountId !== (int) $oldAccountId) {
+                if (! $this->policy->useAccount($user, $newAccount)) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki akses ke akun asal ini atau akun tidak aktif.');
+                }
+            } elseif (! $this->policy->view($user, $newAccount) || ! $this->policy->canCreateInFamily($user, $newAccount->family_id)) {
+                throw new AccessDeniedHttpException('Anda tidak memiliki izin mencatat pada akun ini.');
             }
 
             $newType = (string) ($data['type'] ?? $transaction->type);
@@ -150,13 +155,25 @@ class TransactionService
                     ]);
                 }
                 $newToAccount = Account::query()->whereKey((int) $newToAccountId)->lockForUpdate()->firstOrFail();
-                if (! $this->policy->view($user, $newToAccount) || ((int) $newToAccountId !== (int) $oldToAccountId && ! $newToAccount->is_active)) {
-                    throw new AccessDeniedHttpException('Akun tujuan tidak valid atau tidak aktif.');
+                if ((int) $newToAccountId !== (int) $oldToAccountId) {
+                    if (! $this->policy->useAccount($user, $newToAccount)) {
+                        throw new AccessDeniedHttpException('Akun tujuan tidak valid atau tidak aktif.');
+                    }
+                } elseif (! $this->policy->view($user, $newToAccount) || ! $this->policy->canCreateInFamily($user, $newToAccount->family_id)) {
+                    throw new AccessDeniedHttpException('Akun tujuan tidak valid.');
                 }
             } else {
                 $newCategoryId = $data['category_id'] ?? $transaction->category_id;
                 $category = Category::query()->find($newCategoryId);
-                if (! $category || $category->type !== $newType) {
+                if (! $category) {
+                    throw ValidationException::withMessages([
+                        'category_id' => ['Kategori tidak ditemukan.'],
+                    ]);
+                }
+                if (! $this->policy->useCategory($user, $category)) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki izin menggunakan kategori ini.');
+                }
+                if ($category->type !== $newType) {
                     throw ValidationException::withMessages([
                         'category_id' => ['Kategori tidak sesuai dengan jenis transaksi.'],
                     ]);

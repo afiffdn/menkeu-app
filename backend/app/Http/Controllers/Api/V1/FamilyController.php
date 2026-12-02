@@ -95,7 +95,7 @@ class FamilyController extends ApiController
             'role' => ['required', Rule::in(['admin', 'member', 'viewer'])],
             'relationship' => ['nullable', 'string', 'max:60'],
             'can_view_private' => ['boolean'],
-            'password' => ['nullable', 'string', 'min:6', 'max:100'],
+            'password' => ['nullable', 'string', 'min:10', 'max:100'],
         ]);
 
         $normalizedEmail = strtolower(trim($validated['email']));

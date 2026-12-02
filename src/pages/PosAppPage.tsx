@@ -1,0 +1,794 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
+import { useNavigate } from 'react-router-dom';
+import {
+  BarChart3,
+  Building2,
+  Package,
+  Plus,
+  Receipt,
+  Settings2,
+  ShoppingCart,
+  Store,
+  Trash2,
+} from 'lucide-react';
+import { useAuth } from '../hooks/useAuth';
+import { usePosOfflineSync } from '../hooks/usePosOfflineSync';
+import { accountsApi, businessesApi, extractApiError } from '../services/api';
+import type {
+  Account,
+  BusinessLedgerType,
+  BusinessProduct,
+  PosOrder,
+  PosPaymentMethod,
+} from '../types/finance';
+import { formatIDR } from '../utils/finance';
+import { ProductFormModal } from '../components/businesses/ProductFormModal';
+import { QrisPaymentModal } from '../components/businesses/QrisPaymentModal';
+import { PosCashAndReportsView } from '../components/pos/PosCashAndReportsView';
+import { PosCatalogView } from '../components/pos/PosCatalogView';
+import { PosHeader } from '../components/pos/PosHeader';
+import { PosOrdersView } from '../components/pos/PosOrdersView';
+import { PosRegisterView, type PosCartRow } from '../components/pos/PosRegisterView';
+import { Button, Card, EmptyState, ErrorBanner, Input, Modal, Select } from '../components/ui/Primitives';
+
+type PosTab = 'register' | 'catalog' | 'orders' | 'reports';
+
+const BUSINESS_CATEGORIES = ['Kuliner / F&B', 'Retail / Toko', 'Jasa', 'Online Shop', 'Produksi', 'Lainnya'];
+
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `pos-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function PosAppPage() {
+  const { user, isPosOnly, logout } = useAuth();
+  const navigate = useNavigate();
+
+  const now = useMemo(() => new Date(), []);
+  const {
+    snapshot,
+    queue,
+    pendingCount,
+    isOnline,
+    simulatedOffline,
+    setSimulatedOffline,
+    loading,
+    syncing,
+    lastError,
+    setLastError,
+    syncMessage,
+    setSyncMessage,
+    pullFromServer,
+    syncNow,
+    enqueueOperation,
+    retryFailedOp,
+    discardQueuedOp,
+  } = usePosOfflineSync(user?.id, now.getMonth() + 1, now.getFullYear());
+
+  const [activeTab, setActiveTab] = useState<PosTab>('register');
+  const [selectedBusinessId, setSelectedBusinessId] = useState<number | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+
+  // Modals
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<BusinessProduct | null>(null);
+  const [activeOrderModal, setActiveOrderModal] = useState<PosOrder | null>(null);
+
+  // Business create/edit/delete modals
+  const [createBizOpen, setCreateBizOpen] = useState(false);
+  const [newBizName, setNewBizName] = useState('');
+  const [newBizCategory, setNewBizCategory] = useState('Kuliner / F&B');
+  const [newBizCapital, setNewBizCapital] = useState('1000000');
+  const [newBizQrisName, setNewBizQrisName] = useState('');
+  const [newBizDesc, setNewBizDesc] = useState('');
+  const [creatingBiz, setCreatingBiz] = useState(false);
+
+  const [editBizOpen, setEditBizOpen] = useState(false);
+  const [editBizName, setEditBizName] = useState('');
+  const [editBizCategory, setEditBizCategory] = useState('Kuliner / F&B');
+  const [editBizCapital, setEditBizCapital] = useState('0');
+  const [editBizQrisName, setEditBizQrisName] = useState('');
+  const [editBizDesc, setEditBizDesc] = useState('');
+  const [savingEditBiz, setSavingEditBiz] = useState(false);
+
+  const [deleteBizOpen, setDeleteBizOpen] = useState(false);
+  const [deletingBiz, setDeletingBiz] = useState(false);
+
+  // Fetch household accounts ONLY when NOT a pos-only token (avoid 403 on cashier terminal)
+  useEffect(() => {
+    if (isPosOnly || !isOnline) {
+      setAccounts([]);
+      return;
+    }
+    accountsApi
+      .list('all')
+      .then((list) => setAccounts(list.filter((a) => a.is_active)))
+      .catch(() => setAccounts([]));
+  }, [isPosOnly, isOnline]);
+
+  // Keep selected business valid
+  useEffect(() => {
+    if (snapshot.businesses.length === 0) {
+      setSelectedBusinessId(null);
+      return;
+    }
+    if (!selectedBusinessId || !snapshot.businesses.some((b) => b.id === selectedBusinessId)) {
+      setSelectedBusinessId(snapshot.businesses[0].id);
+    }
+  }, [snapshot.businesses, selectedBusinessId]);
+
+  const selectedBusiness = useMemo(
+    () => snapshot.businesses.find((b) => b.id === selectedBusinessId) ?? null,
+    [snapshot.businesses, selectedBusinessId]
+  );
+
+  const activeDetails = useMemo(() => {
+    if (!selectedBusiness) {
+      return { products: [], orders: [], ledger: [], auditLogs: [] };
+    }
+    return (
+      snapshot.detailsByBusiness[selectedBusiness.id] ?? {
+        products: [],
+        orders: [],
+        ledger: [],
+        auditLogs: [],
+      }
+    );
+  }, [snapshot.detailsByBusiness, selectedBusiness]);
+
+  const businessQueueOps = useMemo(
+    () =>
+      selectedBusiness
+        ? queue.filter((op) => op.payload.businessId === selectedBusiness.id)
+        : queue,
+    [queue, selectedBusiness]
+  );
+
+  const handleSelectBusiness = useCallback(
+    (bizId: number) => {
+      setSelectedBusinessId(bizId);
+      if (isOnline) {
+        void pullFromServer(bizId);
+      }
+    },
+    [isOnline, pullFromServer]
+  );
+
+  const handleSubmitOrder = async ({
+    cart,
+    paymentMethod,
+    customerName,
+    discountAmount,
+    taxPercent,
+    paidAmount,
+    notes,
+  }: {
+    cart: PosCartRow[];
+    paymentMethod: PosPaymentMethod;
+    customerName: string;
+    discountAmount: number;
+    taxPercent: number;
+    paidAmount: number;
+    notes: string;
+  }): Promise<boolean> => {
+    if (!selectedBusiness) return false;
+    setLastError(null);
+    setSubmittingOrder(true);
+    const idempotencyKey = makeIdempotencyKey();
+
+    try {
+      if (!isOnline) {
+        if (paymentMethod === 'qris') {
+          setLastError('QRIS dinamis membutuhkan koneksi internet.');
+          return false;
+        }
+        const totalEst = cart.reduce((s, r) => s + r.product.selling_price * r.quantity, 0);
+        await enqueueOperation(
+          {
+            kind: 'pos_order_create',
+            businessId: selectedBusiness.id,
+            businessName: selectedBusiness.name,
+            data: {
+              items: cart.map((r) => ({
+                product_id: r.product.id,
+                product_name: r.product.name,
+                selling_price: r.product.selling_price,
+                cost_price: r.product.cost_price,
+                quantity: r.quantity,
+              })),
+              payment_method: paymentMethod,
+              customer_name: customerName || null,
+              discount_amount: discountAmount,
+              tax_percent: taxPercent,
+              paid_amount: paidAmount,
+              notes: notes || null,
+              idempotency_key: idempotencyKey,
+            },
+          },
+          `Order ${paymentMethod.toUpperCase()} · ${cart.reduce((s, r) => s + r.quantity, 0)} item`,
+          Math.max(0, totalEst - discountAmount),
+          selectedBusiness.id
+        );
+        return true;
+      }
+
+      const created = await businessesApi.createOrder(selectedBusiness.id, {
+        items: cart.map((r) => ({ product_id: r.product.id, quantity: r.quantity })),
+        payment_method: paymentMethod,
+        customer_name: customerName || null,
+        discount_amount: discountAmount,
+        tax_percent: taxPercent,
+        paid_amount: paidAmount,
+        notes: notes || null,
+        idempotency_key: idempotencyKey,
+      });
+
+      await pullFromServer(selectedBusiness.id);
+      setActiveOrderModal(created);
+      return true;
+    } catch (err) {
+      setLastError(extractApiError(err));
+      return false;
+    } finally {
+      setSubmittingOrder(false);
+    }
+  };
+
+  const handleAdjustStock = async (product: BusinessProduct, delta: number) => {
+    if (!selectedBusiness) return;
+    const nextStock = Math.max(0, product.stock + delta);
+    setLastError(null);
+
+    if (!isOnline) {
+      await enqueueOperation(
+        {
+          kind: 'pos_stock_adjust',
+          businessId: selectedBusiness.id,
+          productId: product.id,
+          productName: product.name,
+          delta,
+          newStock: nextStock,
+        },
+        `Ubah stok ${product.name} → ${nextStock}`,
+        0,
+        selectedBusiness.id
+      );
+      return;
+    }
+
+    try {
+      await businessesApi.updateProduct(selectedBusiness.id, product.id, { stock: nextStock });
+      await pullFromServer(selectedBusiness.id);
+    } catch (err) {
+      setLastError(extractApiError(err));
+    }
+  };
+
+  const handleDeleteProduct = async (product: BusinessProduct) => {
+    if (!selectedBusiness || !isOnline) return;
+    setLastError(null);
+    try {
+      await businessesApi.deleteProduct(selectedBusiness.id, product.id);
+      await pullFromServer(selectedBusiness.id);
+      setSyncMessage(`Produk "${product.name}" berhasil dihapus.`);
+    } catch (err) {
+      setLastError(extractApiError(err));
+    }
+  };
+
+  const handleCreateLedgerEntry = async (payload: {
+    type: Exclude<BusinessLedgerType, 'sale'>;
+    amount: number;
+    entry_date: string;
+    category: string;
+    notes?: string | null;
+    account_id?: number | null;
+  }): Promise<boolean> => {
+    if (!selectedBusiness) return false;
+    setLastError(null);
+
+    if (!isOnline) {
+      await enqueueOperation(
+        {
+          kind: 'pos_ledger_create',
+          businessId: selectedBusiness.id,
+          businessName: selectedBusiness.name,
+          data: {
+            type: payload.type,
+            amount: payload.amount,
+            entry_date: payload.entry_date,
+            category: payload.category,
+            notes: payload.notes ?? null,
+          },
+        },
+        `Kas ${payload.category}`,
+        payload.amount,
+        selectedBusiness.id
+      );
+      return true;
+    }
+
+    try {
+      await businessesApi.createLedgerEntry(selectedBusiness.id, {
+        ...payload,
+        account_id: isPosOnly ? null : payload.account_id ?? null,
+      });
+      await pullFromServer(selectedBusiness.id);
+      setSyncMessage('Mutasi kas usaha berhasil dicatat.');
+      return true;
+    } catch (err) {
+      setLastError(extractApiError(err));
+      return false;
+    }
+  };
+
+  const handleCreateBusiness = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newBizName.trim() || !isOnline) return;
+    setCreatingBiz(true);
+    setLastError(null);
+    try {
+      const created = await businessesApi.create({
+        name: newBizName.trim(),
+        category: newBizCategory,
+        initial_capital: Math.max(0, Number(newBizCapital) || 0),
+        qris_merchant_name: newBizQrisName.trim() || newBizName.trim().toUpperCase(),
+        description: newBizDesc.trim() || null,
+      });
+      setCreateBizOpen(false);
+      setNewBizName('');
+      setNewBizCapital('1000000');
+      setNewBizQrisName('');
+      setNewBizDesc('');
+      setSelectedBusinessId(created.id);
+      await pullFromServer(created.id);
+      setSyncMessage(`Unit usaha "${created.name}" berhasil dibuat.`);
+    } catch (err) {
+      setLastError(extractApiError(err));
+    } finally {
+      setCreatingBiz(false);
+    }
+  };
+
+  const openEditBusinessModal = () => {
+    if (!selectedBusiness) return;
+    setEditBizName(selectedBusiness.name);
+    setEditBizCategory(selectedBusiness.category);
+    setEditBizCapital(String(selectedBusiness.initial_capital ?? 0));
+    setEditBizQrisName(selectedBusiness.qris_merchant_name || '');
+    setEditBizDesc(selectedBusiness.description || '');
+    setEditBizOpen(true);
+  };
+
+  const handleUpdateBusiness = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBusiness || !editBizName.trim() || !isOnline) return;
+    setSavingEditBiz(true);
+    setLastError(null);
+    try {
+      await businessesApi.update(selectedBusiness.id, {
+        name: editBizName.trim(),
+        category: editBizCategory,
+        initial_capital: Math.max(0, Number(editBizCapital) || 0),
+        qris_merchant_name: editBizQrisName.trim() || null,
+        description: editBizDesc.trim() || null,
+      });
+      setEditBizOpen(false);
+      await pullFromServer(selectedBusiness.id);
+      setSyncMessage('Pengaturan usaha berhasil disimpan.');
+    } catch (err) {
+      setLastError(extractApiError(err));
+    } finally {
+      setSavingEditBiz(false);
+    }
+  };
+
+  const handleDeleteBusiness = async () => {
+    if (!selectedBusiness || !isOnline) return;
+    setDeletingBiz(true);
+    setLastError(null);
+    try {
+      const removedName = selectedBusiness.name;
+      await businessesApi.remove(selectedBusiness.id);
+      setDeleteBizOpen(false);
+      setEditBizOpen(false);
+      await pullFromServer(null);
+      setSyncMessage(`Unit usaha "${removedName}" telah dihapus.`);
+    } catch (err) {
+      setLastError(extractApiError(err));
+    } finally {
+      setDeletingBiz(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
+  const navTabs: Array<{ id: PosTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'register', label: 'Kasir', icon: ShoppingCart },
+    { id: 'catalog', label: 'Produk', icon: Package },
+    { id: 'orders', label: 'Riwayat', icon: Receipt },
+    { id: 'reports', label: 'Kas & Laporan', icon: BarChart3 },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] text-[#1F2733] pb-20 lg:pb-8">
+      <PosHeader
+        businesses={snapshot.businesses}
+        selectedBusinessId={selectedBusinessId}
+        onSelectBusiness={handleSelectBusiness}
+        onOpenCreateBusiness={() => setCreateBizOpen(true)}
+        onOpenEditBusiness={openEditBusinessModal}
+        isOnline={isOnline}
+        simulatedOffline={simulatedOffline}
+        onToggleSimulatedOffline={() => setSimulatedOffline((v) => !v)}
+        pendingCount={pendingCount}
+        syncing={syncing}
+        onSync={() => void syncNow(false, selectedBusinessId)}
+        isPosOnly={isPosOnly}
+        onLogout={() => void handleLogout()}
+      />
+
+      <main className="max-w-7xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 space-y-4">
+        {/* Desktop Tab Bar & Selected Business Strip */}
+        {selectedBusiness && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="hidden lg:flex items-center gap-1.5 p-1 bg-white border border-slate-200 rounded-xl">
+              {navTabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`h-10 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-4 gap-y-1 text-xs text-slate-600">
+              <span>
+                Usaha: <strong className="text-slate-900">{selectedBusiness.name}</strong>
+              </span>
+              <span className="font-mono tabular-nums">
+                Kas: <strong className="text-teal-800">{formatIDR(selectedBusiness.cash_balance)}</strong>
+              </span>
+              {selectedBusiness.pending_qris_count > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('orders')}
+                  className="font-semibold text-amber-700 hover:underline cursor-pointer"
+                >
+                  {selectedBusiness.pending_qris_count} QRIS menunggu konfirmasi
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {lastError && <ErrorBanner message={lastError} />}
+        {syncMessage && (
+          <div
+            role="status"
+            className="px-4 py-2.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 flex items-center justify-between gap-3"
+          >
+            <span>{syncMessage}</span>
+            <button
+              type="button"
+              onClick={() => setSyncMessage(null)}
+              className="font-semibold text-teal-800 hover:underline cursor-pointer shrink-0"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
+
+        {loading && snapshot.businesses.length === 0 ? (
+          <Card className="p-8 text-center text-xs text-slate-500">
+            Memuat data kasir POS...
+          </Card>
+        ) : !selectedBusiness ? (
+          <Card className="p-8">
+            <EmptyState
+              icon={<Store className="w-6 h-6" />}
+              title="Belum ada unit usaha POS"
+              description="Buat unit usaha pertama Anda untuk mulai mengelola katalog produk, kasir QRIS/Tunai, dan laporan penjualan."
+              actionLabel={isOnline ? 'Buat Unit Usaha Pertama' : undefined}
+              onAction={isOnline ? () => setCreateBizOpen(true) : undefined}
+            />
+          </Card>
+        ) : (
+          <motion.div
+            key={`${selectedBusiness.id}-${activeTab}`}
+            initial={{ opacity: 0.94, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+          >
+            {activeTab === 'register' && (
+              <PosRegisterView
+                business={selectedBusiness}
+                products={activeDetails.products}
+                isOnline={isOnline}
+                submitting={submittingOrder}
+                onSubmitOrder={handleSubmitOrder}
+                onOpenAddProduct={() => {
+                  setEditingProduct(null);
+                  setProductModalOpen(true);
+                }}
+              />
+            )}
+
+            {activeTab === 'catalog' && (
+              <PosCatalogView
+                products={activeDetails.products}
+                isOnline={isOnline}
+                onAddProduct={() => {
+                  setEditingProduct(null);
+                  setProductModalOpen(true);
+                }}
+                onEditProduct={(p) => {
+                  setEditingProduct(p);
+                  setProductModalOpen(true);
+                }}
+                onAdjustStock={handleAdjustStock}
+                onDeleteProduct={handleDeleteProduct}
+              />
+            )}
+
+            {activeTab === 'orders' && (
+              <PosOrdersView
+                orders={activeDetails.orders}
+                onInspectOrder={(order) => setActiveOrderModal(order)}
+              />
+            )}
+
+            {activeTab === 'reports' && (
+              <PosCashAndReportsView
+                business={selectedBusiness}
+                orders={activeDetails.orders}
+                ledger={activeDetails.ledger}
+                auditLogs={activeDetails.auditLogs}
+                accounts={accounts}
+                isPosOnly={isPosOnly}
+                isOnline={isOnline}
+                pendingOps={businessQueueOps}
+                onRetryOp={(id) => retryFailedOp(id, selectedBusiness.id)}
+                onDiscardOp={discardQueuedOp}
+                onCreateLedgerEntry={handleCreateLedgerEntry}
+              />
+            )}
+          </motion.div>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Navigasi Kasir POS"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4 items-center pb-safe"
+      >
+        {navTabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                active ? 'text-teal-700' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[10px] font-semibold tracking-tight">{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Product Add/Edit Modal */}
+      {selectedBusiness && (
+        <ProductFormModal
+          open={productModalOpen}
+          businessId={selectedBusiness.id}
+          product={editingProduct}
+          onClose={() => setProductModalOpen(false)}
+          onSuccess={() => void pullFromServer(selectedBusiness.id)}
+        />
+      )}
+
+      {/* QRIS & Receipt Modal */}
+      <QrisPaymentModal
+        open={Boolean(activeOrderModal)}
+        order={activeOrderModal}
+        canEdit={isOnline && Boolean(activeOrderModal && activeOrderModal.id > 0)}
+        onClose={() => setActiveOrderModal(null)}
+        onOrderUpdated={(updated) => {
+          setActiveOrderModal(updated);
+          if (selectedBusiness) {
+            void pullFromServer(selectedBusiness.id);
+          }
+        }}
+      />
+
+      {/* Modal: Tambah Usaha */}
+      <Modal
+        open={createBizOpen}
+        onClose={() => setCreateBizOpen(false)}
+        title="Tambah Unit Usaha POS"
+        description="Buat unit usaha baru untuk katalog produk, kasir, dan laporan kas terpisah."
+      >
+        <form onSubmit={handleCreateBusiness} className="space-y-4">
+          <Input
+            label="Nama Usaha / Toko"
+            placeholder="Misal: Kedai Kopi Nusantara"
+            value={newBizName}
+            onChange={(e) => setNewBizName(e.target.value)}
+            required
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <Select
+              label="Kategori Usaha"
+              value={newBizCategory}
+              onChange={(e) => setNewBizCategory(e.target.value)}
+            >
+              {BUSINESS_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </Select>
+            <Input
+              label="Nama Merchant QRIS (Opsional)"
+              placeholder="KEDAI KOPI NUSANTARA"
+              value={newBizQrisName}
+              onChange={(e) => setNewBizQrisName(e.target.value)}
+            />
+          </div>
+          <Input
+            label="Modal Awal Kas Usaha (Rp)"
+            type="number"
+            min="0"
+            value={newBizCapital}
+            onChange={(e) => setNewBizCapital(e.target.value)}
+          />
+          <Input
+            label="Deskripsi Singkat (Opsional)"
+            placeholder="Catatan usaha"
+            value={newBizDesc}
+            onChange={(e) => setNewBizDesc(e.target.value)}
+          />
+          <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+            <Button type="button" variant="outline" onClick={() => setCreateBizOpen(false)}>
+              Batal
+            </Button>
+            <Button type="submit" disabled={creatingBiz}>
+              <Building2 className="w-4 h-4" />
+              {creatingBiz ? 'Menyimpan...' : 'Simpan Usaha'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Atur Usaha */}
+      {selectedBusiness && (
+        <Modal
+          open={editBizOpen}
+          onClose={() => setEditBizOpen(false)}
+          title="Pengaturan Unit Usaha"
+          description="Ubah nama, kategori, modal awal, atau nama merchant QRIS usaha."
+        >
+          <form onSubmit={handleUpdateBusiness} className="space-y-4">
+            <Input
+              label="Nama Usaha / Toko"
+              value={editBizName}
+              onChange={(e) => setEditBizName(e.target.value)}
+              required
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <Select
+                label="Kategori Usaha"
+                value={editBizCategory}
+                onChange={(e) => setEditBizCategory(e.target.value)}
+              >
+                {BUSINESS_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </Select>
+              <Input
+                label="Modal Awal Usaha (Rp)"
+                type="number"
+                min="0"
+                value={editBizCapital}
+                onChange={(e) => setEditBizCapital(e.target.value)}
+                required
+              />
+            </div>
+            <Input
+              label="Nama Merchant QRIS"
+              value={editBizQrisName}
+              onChange={(e) => setEditBizQrisName(e.target.value)}
+            />
+            <Input
+              label="Deskripsi Singkat"
+              value={editBizDesc}
+              onChange={(e) => setEditBizDesc(e.target.value)}
+            />
+            <div className="flex items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setEditBizOpen(false);
+                  setDeleteBizOpen(true);
+                }}
+                className="text-red-600 hover:bg-red-50"
+              >
+                <Trash2 className="w-4 h-4" />
+                Hapus Usaha
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" onClick={() => setEditBizOpen(false)}>
+                  Batal
+                </Button>
+                <Button type="submit" disabled={savingEditBiz}>
+                  <Settings2 className="w-4 h-4" />
+                  {savingEditBiz ? 'Menyimpan...' : 'Simpan'}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Modal: Konfirmasi Hapus Usaha */}
+      {selectedBusiness && (
+        <Modal
+          open={deleteBizOpen}
+          onClose={() => !deletingBiz && setDeleteBizOpen(false)}
+          title={`Hapus "${selectedBusiness.name}"?`}
+          description="Menghapus usaha akan menghapus seluruh produk, order POS, dan catatan kas usaha ini."
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-4">
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={deletingBiz}
+                onClick={() => setDeleteBizOpen(false)}
+              >
+                Batal
+              </Button>
+              <Button
+                type="button"
+                disabled={deletingBiz}
+                onClick={() => void handleDeleteBusiness()}
+                className="bg-red-600 hover:bg-red-700 text-white border-red-600"
+              >
+                <Trash2 className="w-4 h-4" />
+                {deletingBiz ? 'Menghapus...' : 'Ya, Hapus Permanen'}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

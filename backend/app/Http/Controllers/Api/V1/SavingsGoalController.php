@@ -36,7 +36,7 @@ class SavingsGoalController extends ApiController
         $validated = $request->validated();
         if (! empty($validated['account_id'])) {
             $account = Account::query()->find($validated['account_id']);
-            if (! $account || ! $this->policy->view($request->user(), $account)) {
+            if (! $account || ! $this->policy->useAccount($request->user(), $account)) {
                 return $this->error('Anda tidak memiliki akses ke akun tersebut.', 403);
             }
         }
@@ -54,7 +54,7 @@ class SavingsGoalController extends ApiController
 
     public function contribute(Request $request, SavingsGoal $savingsGoal): JsonResponse
     {
-        if (! $this->policy->view($request->user(), $savingsGoal) || ! $this->policy->canCreateInFamily($request->user(), $savingsGoal->family_id)) {
+        if (! $this->policy->canContribute($request->user(), $savingsGoal)) {
             return $this->error('Akses ditolak.', 403);
         }
 

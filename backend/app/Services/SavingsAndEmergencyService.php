@@ -2,20 +2,33 @@
 
 namespace App\Services;
 
+use App\Models\Account;
 use App\Models\EmergencyFund;
 use App\Models\EmergencyFundTransaction;
 use App\Models\SavingsContribution;
 use App\Models\SavingsGoal;
 use App\Models\User;
+use App\Policies\FinancialRecordPolicy;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 class SavingsAndEmergencyService
 {
-    public function __construct(private readonly TransactionService $transactionService) {}
+    public function __construct(
+        private readonly TransactionService $transactionService,
+        private readonly FinancialRecordPolicy $policy,
+    ) {}
 
     public function addSavingsContribution(User $user, SavingsGoal $goal, array $data): SavingsGoal
     {
         return DB::transaction(function () use ($user, $goal, $data) {
+            if (! empty($data['source_account_id'])) {
+                $sourceAccount = Account::query()->find((int) $data['source_account_id']);
+                if (! $sourceAccount || ! $this->policy->useAccount($user, $sourceAccount)) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki akses ke akun sumber ini atau akun tidak aktif.');
+                }
+            }
+
             if (! empty($data['source_account_id']) && ! empty($goal->account_id) && (int) $data['source_account_id'] !== (int) $goal->account_id) {
                 $this->transactionService->create($user, [
                     'type' => 'transfer',
@@ -51,6 +64,13 @@ class SavingsAndEmergencyService
     public function recordEmergencyTransaction(User $user, EmergencyFund $fund, array $data): EmergencyFund
     {
         return DB::transaction(function () use ($user, $fund, $data) {
+            if (! empty($data['account_id'])) {
+                $account = Account::query()->find((int) $data['account_id']);
+                if (! $account || ! $this->policy->useAccount($user, $account)) {
+                    throw new AccessDeniedHttpException('Anda tidak memiliki akses ke akun ini atau akun tidak aktif.');
+                }
+            }
+
             $primaryFundAccountId = $fund->account_ids[0] ?? null;
             $type = $data['type'];
 

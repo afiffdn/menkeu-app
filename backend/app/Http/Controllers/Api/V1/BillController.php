@@ -39,9 +39,15 @@ class BillController extends ApiController
         }
 
         $validated = $request->validated();
+        if (! empty($validated['category_id'])) {
+            $category = Category::query()->find($validated['category_id']);
+            if (! $category || ! $this->policy->useCategory($request->user(), $category)) {
+                return $this->error('Anda tidak memiliki izin menggunakan kategori ini.', 403);
+            }
+        }
         if (! empty($validated['account_id'])) {
             $account = Account::query()->find($validated['account_id']);
-            if (! $account || ! $this->policy->view($request->user(), $account)) {
+            if (! $account || ! $this->policy->useAccount($request->user(), $account)) {
                 return $this->error('Anda tidak memiliki akses ke akun tersebut.', 403);
             }
         }
@@ -68,12 +74,20 @@ class BillController extends ApiController
             'due_date' => ['sometimes', 'date'],
             'frequency' => ['sometimes', 'in:once,weekly,monthly,yearly'],
             'status' => ['sometimes', 'in:unpaid,paid,overdue'],
+            'category_id' => ['nullable', 'integer', 'exists:categories,id'],
             'account_id' => ['nullable', 'integer', 'exists:accounts,id'],
         ]);
 
+        if (! empty($validated['category_id'])) {
+            $category = Category::query()->find($validated['category_id']);
+            if (! $category || ! $this->policy->useCategory($request->user(), $category)) {
+                return $this->error('Anda tidak memiliki izin menggunakan kategori ini.', 403);
+            }
+        }
+
         if (! empty($validated['account_id'])) {
             $account = Account::query()->find($validated['account_id']);
-            if (! $account || ! $this->policy->view($request->user(), $account)) {
+            if (! $account || ! $this->policy->useAccount($request->user(), $account)) {
                 return $this->error('Anda tidak memiliki akses ke akun tersebut.', 403);
             }
         }
@@ -85,7 +99,7 @@ class BillController extends ApiController
 
     public function recordPayment(Request $request, Bill $bill): JsonResponse
     {
-        if (! $this->policy->view($request->user(), $bill) || ! $this->policy->canCreateInFamily($request->user(), $bill->family_id)) {
+        if (! $this->policy->canContribute($request->user(), $bill)) {
             return $this->error('Akses ditolak.', 403);
         }
 

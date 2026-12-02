@@ -3,11 +3,25 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowRight, CheckCircle2, Home, LogOut, Plus, Smartphone, Trash2, User } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Home,
+  KeyRound,
+  Laptop,
+  LogOut,
+  Plus,
+  ShieldCheck,
+  Smartphone,
+  Store,
+  Trash2,
+  User,
+} from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { authApi, categoriesApi, extractApiError, familyApi } from '../services/api';
-import type { Category } from '../types/finance';
-import { computeProfileCompleteness } from '../utils/finance';
+import type { Category, DeviceSession } from '../types/finance';
+import { changePasswordSchema, type ChangePasswordFormValues } from '../utils/authSchemas';
+import { computeProfileCompleteness, formatDateTimeID } from '../utils/finance';
 import { PWAInstallCard } from '../components/mobile/PWAInstallCard';
 import { Button, Card, ErrorBanner, Input, Select, Textarea } from '../components/ui/Primitives';
 
@@ -36,6 +50,12 @@ export function SettingsPage() {
   const primaryFamily = families[0] ?? null;
 
   const [categories, setCategories] = useState<Category[]>([]);
+  const [devices, setDevices] = useState<DeviceSession[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(true);
+  const [revokingId, setRevokingId] = useState<number | null>(null);
+  const [deviceMsg, setDeviceMsg] = useState<string | null>(null);
+  const [securityError, setSecurityError] = useState<string | null>(null);
+  const [passwordMsg, setPasswordMsg] = useState<string | null>(null);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
   const [familyMsg, setFamilyMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +87,15 @@ export function SettingsPage() {
     },
   });
 
+  const passwordForm = useForm<ChangePasswordFormValues>({
+    resolver: zodResolver(changePasswordSchema),
+    defaultValues: {
+      current_password: '',
+      password: '',
+      confirm_password: '',
+    },
+  });
+
   const catForm = useForm<{ name: string; type: 'income' | 'expense'; color: string }>({
     defaultValues: {
       name: '',
@@ -84,9 +113,22 @@ export function SettingsPage() {
     }
   }, []);
 
+  const loadDevices = useCallback(async () => {
+    setDevicesLoading(true);
+    try {
+      const list = await authApi.devices();
+      setDevices(list);
+    } catch (err) {
+      setSecurityError(extractApiError(err));
+    } finally {
+      setDevicesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadCategories();
-  }, [loadCategories]);
+    loadDevices();
+  }, [loadCategories, loadDevices]);
 
   useEffect(() => {
     if (user) {
@@ -178,6 +220,44 @@ export function SettingsPage() {
       await loadCategories();
     } catch (err) {
       setError(extractApiError(err));
+    }
+  };
+
+  const handleChangePassword = async (values: ChangePasswordFormValues) => {
+    setSecurityError(null);
+    setPasswordMsg(null);
+    try {
+      const msg = await authApi.changePassword({
+        current_password: values.current_password,
+        password: values.password,
+        password_confirmation: values.confirm_password,
+      });
+      setPasswordMsg(msg);
+      passwordForm.reset();
+      await logout();
+      navigate('/login', { replace: true });
+    } catch (err) {
+      setSecurityError(extractApiError(err));
+    }
+  };
+
+  const handleRevokeDevice = async (device: DeviceSession) => {
+    setSecurityError(null);
+    setDeviceMsg(null);
+    setRevokingId(device.id);
+    try {
+      const msg = await authApi.revokeDevice(device.id);
+      setDeviceMsg(msg);
+      if (device.is_current) {
+        await logout();
+        navigate('/login', { replace: true });
+        return;
+      }
+      await loadDevices();
+    } catch (err) {
+      setSecurityError(extractApiError(err));
+    } finally {
+      setRevokingId(null);
     }
   };
 
@@ -468,6 +548,148 @@ export function SettingsPage() {
           ))}
         </div>
       </Card>
+
+      {/* Keamanan Akun & Perangkat Aktif */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card className="p-6 space-y-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Ganti Kata Sandi</h2>
+              <p className="text-xs text-slate-500">
+                Minimal 10 karakter. Mengubah kata sandi mencabut seluruh sesi perangkat aktif.
+              </p>
+            </div>
+          </div>
+
+          {securityError && <ErrorBanner message={securityError} />}
+          {passwordMsg && (
+            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+              {passwordMsg}
+            </div>
+          )}
+
+          <form onSubmit={passwordForm.handleSubmit(handleChangePassword)} className="space-y-3.5">
+            <Input
+              label="Kata Sandi Saat Ini"
+              type="password"
+              autoComplete="current-password"
+              placeholder="Masukkan kata sandi saat ini"
+              error={passwordForm.formState.errors.current_password?.message}
+              {...passwordForm.register('current_password')}
+            />
+            <Input
+              label="Kata Sandi Baru (Minimal 10 Karakter)"
+              type="password"
+              autoComplete="new-password"
+              placeholder="Minimal 10 karakter"
+              error={passwordForm.formState.errors.password?.message}
+              {...passwordForm.register('password')}
+            />
+            <Input
+              label="Konfirmasi Kata Sandi Baru"
+              type="password"
+              autoComplete="new-password"
+              placeholder="Ulangi kata sandi baru"
+              error={passwordForm.formState.errors.confirm_password?.message}
+              {...passwordForm.register('confirm_password')}
+            />
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <Button type="submit" size="sm" disabled={passwordForm.formState.isSubmitting}>
+                <ShieldCheck className="w-4 h-4" />
+                {passwordForm.formState.isSubmitting ? 'Memperbarui...' : 'Perbarui Kata Sandi'}
+              </Button>
+            </div>
+          </form>
+        </Card>
+
+        <Card className="p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-teal-50 text-teal-700 flex items-center justify-center">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Perangkat Aktif</h2>
+                <p className="text-xs text-slate-500">
+                  Kelola sesi web, mobile, dan kasir POS yang sedang terhubung ke akun Anda.
+                </p>
+              </div>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadDevices()}>
+              Muat Ulang
+            </Button>
+          </div>
+
+          {deviceMsg && (
+            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+              {deviceMsg}
+            </div>
+          )}
+
+          {devicesLoading ? (
+            <p className="text-xs text-slate-500 py-4">Memuat daftar perangkat aktif...</p>
+          ) : devices.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4">Tidak ada sesi perangkat aktif ditemukan.</p>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+              {devices.map((device) => {
+                const TypeIcon =
+                  device.device_type === 'cashier'
+                    ? Store
+                    : device.device_type === 'mobile'
+                    ? Smartphone
+                    : Laptop;
+                const typeLabel =
+                  device.device_type === 'cashier'
+                    ? 'Kasir POS (POS saja)'
+                    : device.device_type === 'mobile'
+                    ? 'Aplikasi Mobile'
+                    : 'Browser Web';
+                return (
+                  <div
+                    key={device.id}
+                    className="py-3 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 mt-0.5">
+                        <TypeIcon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-semibold text-slate-900 truncate">
+                          {device.name}
+                          {device.is_current ? ' (Perangkat ini)' : ''}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {typeLabel} · Kedaluwarsa {formatDateTimeID(device.expires_at)}
+                        </p>
+                        {device.last_used_at && (
+                          <p className="text-[11px] text-slate-400">
+                            Aktivitas terakhir: {formatDateTimeID(device.last_used_at)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={revokingId === device.id}
+                      onClick={() => void handleRevokeDevice(device)}
+                      aria-label={`Cabut sesi ${device.name}`}
+                    >
+                      {revokingId === device.id ? 'Mencabut...' : 'Cabut'}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      </div>
     </div>
   );
 }

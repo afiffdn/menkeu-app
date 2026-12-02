@@ -316,6 +316,14 @@ export function MobileAppPage() {
             </motion.button>
 
             <Link
+              to="/pos"
+              aria-label="Buka Aplikasi Kasir POS"
+              className="inline-flex min-h-[40px] px-2.5 items-center justify-center rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-50 whitespace-nowrap"
+            >
+              POS
+            </Link>
+
+            <Link
               to="/"
               aria-label="Buka tampilan Web Desktop"
               className="hidden sm:inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50"

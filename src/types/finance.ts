@@ -42,6 +42,19 @@ export interface PaginationMeta {
   total: number;
 }
 
+export type DeviceType = 'web' | 'mobile' | 'cashier';
+
+export interface DeviceSession {
+  id: number;
+  name: string;
+  device_type: DeviceType;
+  abilities: string[];
+  last_used_at: string | null;
+  expires_at: string;
+  created_at: string;
+  is_current: boolean;
+}
+
 export interface User {
   id: number;
   name: string;

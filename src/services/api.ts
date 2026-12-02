@@ -15,6 +15,8 @@ import type {
   Category,
   DashboardFilters,
   DashboardSummary,
+  DeviceSession,
+  DeviceType,
   EmergencyFund,
   ExpenseCategoryPoint,
   Family,
@@ -149,19 +151,54 @@ export function extractApiError(err: unknown): string {
 }
 
 export const authApi = {
-  async login(payload: { email: string; password: string }) {
-    const res = await apiClient.post<ApiSuccessResponse<{ token: string; user: User }>>('/auth/login', payload);
+  async login(payload: {
+    email: string;
+    password: string;
+    device_name?: string;
+    device_type?: DeviceType;
+  }) {
+    const res = await apiClient.post<
+      ApiSuccessResponse<{
+        token: string;
+        user: User;
+        device_type: DeviceType;
+        abilities: string[];
+        expires_at: string;
+      }>
+    >('/auth/login', payload);
     return res.data.data;
   },
-  async register(payload: { name: string; email: string; password: string; family_name?: string }) {
-    const res = await apiClient.post<ApiSuccessResponse<{ token: string; user: User }>>('/auth/register', payload);
+  async register(payload: {
+    name: string;
+    email: string;
+    password: string;
+    family_name?: string;
+    device_name?: string;
+    device_type?: DeviceType;
+  }) {
+    const res = await apiClient.post<
+      ApiSuccessResponse<{
+        token: string;
+        user: User;
+        device_type: DeviceType;
+        abilities: string[];
+        expires_at: string;
+      }>
+    >('/auth/register', payload);
     return res.data.data;
   },
   async logout() {
     await apiClient.post('/auth/logout');
   },
   async me() {
-    const res = await apiClient.get<ApiSuccessResponse<{ user: User; families: Family[] }>>('/auth/me');
+    const res = await apiClient.get<
+      ApiSuccessResponse<{
+        user: User;
+        families: Family[];
+        device_type?: DeviceType;
+        abilities?: string[];
+      }>
+    >('/auth/me');
     return res.data.data;
   },
   async updateProfile(payload: {
@@ -175,6 +212,22 @@ export const authApi = {
   }) {
     const res = await apiClient.put<ApiSuccessResponse<User>>('/auth/me', payload);
     return res.data.data;
+  },
+  async changePassword(payload: {
+    current_password: string;
+    password: string;
+    password_confirmation: string;
+  }) {
+    const res = await apiClient.put<ApiSuccessResponse<null>>('/auth/password', payload);
+    return res.data.message;
+  },
+  async devices() {
+    const res = await apiClient.get<ApiSuccessResponse<DeviceSession[]>>('/auth/devices');
+    return res.data.data;
+  },
+  async revokeDevice(tokenId: number) {
+    const res = await apiClient.delete<ApiSuccessResponse<null>>(`/auth/devices/${tokenId}`);
+    return res.data.message;
   },
   async forgotPassword(payload: { email: string }) {
     const res = await apiClient.post<ApiSuccessResponse<null>>('/auth/forgot-password', payload);

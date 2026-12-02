@@ -29,10 +29,16 @@ export interface UserRecord {
   created_at: string;
 }
 
+export type DeviceType = 'web' | 'mobile' | 'cashier';
+
 export interface TokenRecord {
+  id: number;
   token: string;
   user_id: number;
   device_name: string;
+  device_type: DeviceType;
+  abilities: string[];
+  last_used_at: string | null;
   created_at: string;
   expires_at: string;
 }

@@ -20,6 +20,21 @@ export function getDbState(): DatabaseState {
     try {
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       const parsed = JSON.parse(raw) as DatabaseState;
+      parsed.nextIds ??= {};
+      parsed.tokens ??= [];
+      let maxTokenId = 0;
+      for (const tok of parsed.tokens) {
+        if (typeof tok.id !== 'number' || !Number.isFinite(tok.id)) {
+          maxTokenId += 1;
+          tok.id = maxTokenId;
+        } else if (tok.id > maxTokenId) {
+          maxTokenId = tok.id;
+        }
+        tok.device_type ??= 'web';
+        tok.abilities ??= ['*'];
+        tok.last_used_at ??= null;
+      }
+      parsed.nextIds.tokens = Math.max(parsed.nextIds.tokens ?? 1, maxTokenId + 1);
       parsed.password_resets ??= [];
       parsed.businesses ??= [];
       parsed.business_products ??= [];
@@ -42,6 +57,10 @@ export function getDbState(): DatabaseState {
   return memoryState;
 }
 
+export function setInMemoryDbStateForTests(state: DatabaseState | null): void {
+  memoryState = state;
+}
+
 export function persistDbState(state: DatabaseState): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -54,6 +73,8 @@ export function persistDbState(state: DatabaseState): void {
 export function mutateDb<T>(fn: (state: DatabaseState) => T): T {
   const state = getDbState();
   const result = fn(state);
-  persistDbState(state);
+  if (process.env.FF_SKIP_DISK_PERSIST !== 'true') {
+    persistDbState(state);
+  }
   return result;
 }

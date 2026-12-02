@@ -43,7 +43,7 @@ class EmergencyFundController extends ApiController
         if (! empty($validated['account_ids'])) {
             foreach ($validated['account_ids'] as $accountId) {
                 $account = Account::query()->find($accountId);
-                if (! $account || ! $this->policy->view($request->user(), $account)) {
+                if (! $account || ! $this->policy->useAccount($request->user(), $account)) {
                     return $this->error('Anda tidak memiliki akses ke salah satu akun yang dipilih.', 403);
                 }
             }
@@ -75,7 +75,7 @@ class EmergencyFundController extends ApiController
         if (! empty($validated['account_ids'])) {
             foreach ($validated['account_ids'] as $accountId) {
                 $account = Account::query()->find($accountId);
-                if (! $account || ! $this->policy->view($request->user(), $account)) {
+                if (! $account || ! $this->policy->useAccount($request->user(), $account)) {
                     return $this->error('Anda tidak memiliki akses ke salah satu akun yang dipilih.', 403);
                 }
             }
@@ -88,7 +88,7 @@ class EmergencyFundController extends ApiController
 
     public function transact(Request $request, EmergencyFund $emergencyFund): JsonResponse
     {
-        if (! $this->policy->view($request->user(), $emergencyFund) || ! $this->policy->canCreateInFamily($request->user(), $emergencyFund->family_id)) {
+        if (! $this->policy->canContribute($request->user(), $emergencyFund)) {
             return $this->error('Akses ditolak.', 403);
         }
 
