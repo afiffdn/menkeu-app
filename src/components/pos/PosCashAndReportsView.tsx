@@ -19,7 +19,7 @@ import type {
 } from '../../types/finance';
 import { formatDateID, formatDateTimeID, formatIDR } from '../../utils/finance';
 import { computePosAnalytics, type PosOfflineOperation } from '../../utils/posOffline';
-import { Button, Card, Input, Select } from '../ui/Primitives';
+import { Input, Select } from '../ui/Primitives';
 
 interface PosCashAndReportsViewProps {
   business: Business;
@@ -119,53 +119,53 @@ export function PosCashAndReportsView({
 
   return (
     <div className="space-y-5">
-      {/* Top 4 KPI Summary Cards */}
+      {/* Top 4 Warm KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <Card className="p-4 space-y-1">
-          <p className="text-xs text-slate-500">Omzet Terbayar</p>
-          <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900">
+        <div className="bg-white border border-[#EDE4D8] rounded-2xl p-4 shadow-[0_2px_10px_rgba(59,35,22,0.04)] space-y-1">
+          <p className="text-xs text-[#7C6558]">Omzet Terbayar</p>
+          <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#261810]">
             {formatIDR(analytics.totalRevenue)}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+          <p className="text-[11px] text-[#7C6558] font-mono tabular-nums">
             Hari ini: {formatIDR(analytics.todayRevenue)} ({analytics.todayOrdersCount} order)
           </p>
-        </Card>
+        </div>
 
-        <Card className="p-4 space-y-1">
-          <p className="text-xs text-slate-500">Laba Kotor (Margin)</p>
-          <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-emerald-700">
+        <div className="bg-white border border-[#EDE4D8] rounded-2xl p-4 shadow-[0_2px_10px_rgba(59,35,22,0.04)] space-y-1">
+          <p className="text-xs text-[#7C6558]">Laba Kotor (Margin)</p>
+          <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#2E7D4F]">
             {formatIDR(analytics.grossProfit)}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+          <p className="text-[11px] text-[#7C6558] font-mono tabular-nums">
             Margin {analytics.grossMarginPercent}% · HPP {formatIDR(analytics.totalCogs)}
           </p>
-        </Card>
+        </div>
 
-        <Card className="p-4 space-y-1">
-          <p className="text-xs text-slate-500">Saldo Kas Usaha</p>
-          <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-teal-800">
+        <div className="bg-white border border-[#EDE4D8] rounded-2xl p-4 shadow-[0_2px_10px_rgba(59,35,22,0.04)] space-y-1">
+          <p className="text-xs text-[#7C6558]">Saldo Kas Usaha</p>
+          <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#B44A18]">
             {formatIDR(business.cash_balance)}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+          <p className="text-[11px] text-[#7C6558] font-mono tabular-nums">
             {business.outstanding_loan_balance > 0
               ? `Kasbon pemilik: ${formatIDR(business.outstanding_loan_balance)}`
               : `Biaya tercatat: ${formatIDR(analytics.totalBusinessExpense)}`}
           </p>
-        </Card>
+        </div>
 
-        <Card className="p-4 space-y-1">
-          <p className="text-xs text-slate-500">Nilai Stok Modal</p>
-          <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900">
+        <div className="bg-white border border-[#EDE4D8] rounded-2xl p-4 shadow-[0_2px_10px_rgba(59,35,22,0.04)] space-y-1">
+          <p className="text-xs text-[#7C6558]">Nilai Stok Modal</p>
+          <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#261810]">
             {formatIDR(business.inventory_value)}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+          <p className="text-[11px] text-[#7C6558] font-mono tabular-nums">
             {business.products_count} produk · {analytics.paidOrdersCount} lunas
           </p>
-        </Card>
+        </div>
       </div>
 
       {/* Sub-section Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
         {(
           [
             { id: 'analytics', label: 'Laporan Penjualan', icon: BarChart3 },
@@ -180,10 +180,10 @@ export function PosCashAndReportsView({
               key={tab.id}
               type="button"
               onClick={() => setSubSection(tab.id)}
-              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 active
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  ? 'bg-[#D95D24] text-white shadow-sm'
+                  : 'bg-white border border-[#EDE4D8] text-[#5D493D] hover:border-[#D95D24]/45 hover:text-[#261810]'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -195,23 +195,21 @@ export function PosCashAndReportsView({
 
       {/* Pending / Failed Offline Queue Section if non-empty */}
       {pendingOps.length > 0 && (
-        <Card className="p-4 sm:p-5 space-y-3 border-amber-200 bg-amber-50/40">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Antrean Sinkronisasi POS ({pendingOps.length})
-              </h3>
-              <p className="text-xs text-slate-600">
-                Data berikut tersimpan di perangkat ini dan akan dikirim ke server sesuai urutan.
-              </p>
-            </div>
+        <div className="p-4 sm:p-5 rounded-2xl border border-[#F5CBA7] bg-[#FFF6EC] space-y-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#261810]">
+              Antrean Sinkronisasi POS ({pendingOps.length})
+            </h3>
+            <p className="text-xs text-[#6E5A4F]">
+              Data berikut tersimpan di perangkat ini dan akan dikirim ke server sesuai urutan.
+            </p>
           </div>
-          <div className="divide-y divide-amber-200/70">
+          <div className="divide-y divide-[#F0DFC8]">
             {pendingOps.map((op) => (
               <div key={op.localId} className="py-2.5 flex items-center justify-between gap-3 text-xs">
                 <div className="min-w-0">
-                  <p className="font-semibold text-slate-900 truncate">{op.summaryLabel}</p>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="font-semibold text-[#261810] truncate">{op.summaryLabel}</p>
+                  <p className="text-[11px] text-[#7C6558]">
                     {op.status === 'failed' ? `Gagal: ${op.errorMessage}` : 'Menunggu sinkronisasi'}
                     {' · '}
                     {formatDateTimeID(op.createdAt)}
@@ -222,7 +220,7 @@ export function PosCashAndReportsView({
                     <button
                       type="button"
                       onClick={() => void onRetryOp(op.localId)}
-                      className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+                      className="h-8 px-2.5 rounded-lg bg-white border border-[#EDE4D8] text-xs font-medium text-[#5D493D] hover:bg-[#FBF7F2] inline-flex items-center gap-1 cursor-pointer"
                     >
                       <RefreshCw className="w-3 h-3" />
                       Ulangi
@@ -232,7 +230,7 @@ export function PosCashAndReportsView({
                     type="button"
                     onClick={() => void onDiscardOp(op.localId)}
                     aria-label={`Hapus antrean ${op.summaryLabel}`}
-                    className="h-8 w-8 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-red-600 inline-flex items-center justify-center cursor-pointer"
+                    className="h-8 w-8 rounded-lg bg-white border border-[#EDE4D8] text-[#7C6558] hover:text-[#C8372D] inline-flex items-center justify-center cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -240,81 +238,81 @@ export function PosCashAndReportsView({
               </div>
             ))}
           </div>
-        </Card>
+        </div>
       )}
 
       {subSection === 'analytics' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* Payment Methods Breakdown */}
-          <Card className="p-5 space-y-4">
+          <div className="bg-white border border-[#EDE4D8] rounded-3xl p-5 shadow-[0_2px_12px_rgba(59,35,22,0.04)] space-y-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Komposisi Metode Pembayaran</h3>
-              <p className="text-xs text-slate-500">Distribusi omzet dari seluruh order yang telah lunas.</p>
+              <h3 className="text-sm font-bold text-[#261810]">Komposisi Metode Pembayaran</h3>
+              <p className="text-xs text-[#7C6558]">Distribusi omzet dari seluruh order yang telah lunas.</p>
             </div>
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               {analytics.methodBreakdown.map((m) => (
                 <div key={m.method} className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">
+                    <span className="font-medium text-[#5D493D]">
                       {m.label} · {m.count} transaksi
                     </span>
-                    <span className="font-mono tabular-nums font-semibold text-slate-900">
+                    <span className="font-mono tabular-nums font-semibold text-[#261810]">
                       {formatIDR(m.total)} ({m.percentage}%)
                     </span>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div className="h-2.5 w-full rounded-full bg-[#F4ECE1] overflow-hidden">
                     <div
-                      className="h-full bg-teal-600 rounded-full transition-all"
+                      className="h-full bg-[#D95D24] rounded-full transition-all"
                       style={{ width: `${Math.min(100, m.percentage)}%` }}
                     />
                   </div>
                 </div>
               ))}
             </div>
-          </Card>
+          </div>
 
           {/* Top Products */}
-          <Card className="p-5 space-y-4">
+          <div className="bg-white border border-[#EDE4D8] rounded-3xl p-5 shadow-[0_2px_12px_rgba(59,35,22,0.04)] space-y-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Produk Terlaris</h3>
-              <p className="text-xs text-slate-500">Berdasarkan total penjualan & laba kotor item.</p>
+              <h3 className="text-sm font-bold text-[#261810]">Produk Terlaris</h3>
+              <p className="text-xs text-[#7C6558]">Berdasarkan total penjualan & laba kotor item.</p>
             </div>
             {analytics.topProducts.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4">Belum ada penjualan lunas untuk dianalisis.</p>
+              <p className="text-xs text-[#7C6558] py-4">Belum ada penjualan lunas untuk dianalisis.</p>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-[#F3ECE3]">
                 {analytics.topProducts.map((item) => (
                   <div key={item.key} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
-                      <p className="font-semibold text-slate-900 truncate">{item.name}</p>
-                      <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                      <p className="font-semibold text-[#261810] truncate">{item.name}</p>
+                      <p className="text-[11px] text-[#7C6558] font-mono tabular-nums">
                         Terjual {item.quantitySold} pcs · Laba {formatIDR(item.profit)}
                       </p>
                     </div>
-                    <span className="font-mono tabular-nums font-bold text-slate-900 shrink-0">
+                    <span className="font-mono tabular-nums font-bold text-[#261810] shrink-0">
                       {formatIDR(item.revenue)}
                     </span>
                   </div>
                 ))}
               </div>
             )}
-          </Card>
+          </div>
         </div>
       )}
 
       {subSection === 'cashbook' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Cashbook Form */}
-          <Card className="lg:col-span-5 p-5 space-y-4">
+          <div className="lg:col-span-5 bg-white border border-[#EDE4D8] rounded-3xl p-5 shadow-[0_2px_12px_rgba(59,35,22,0.04)] space-y-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Catat Mutasi Kas Usaha</h3>
-              <p className="text-xs text-slate-500">
+              <h3 className="text-sm font-bold text-[#261810]">Catat Mutasi Kas Usaha</h3>
+              <p className="text-xs text-[#7C6558]">
                 Catat biaya operasional, tambah modal, tarik laba, atau kasbon pemilik.
               </p>
             </div>
 
             {formError && (
-              <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+              <div role="alert" className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-[#C8372D]">
                 {formError}
               </div>
             )}
@@ -394,22 +392,26 @@ export function PosCashAndReportsView({
                 onChange={(e) => setNotes(e.target.value)}
               />
 
-              <Button type="submit" disabled={submitting} className="w-full">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full h-11 rounded-2xl bg-[#2B1A12] hover:bg-[#1E110B] text-[#FFFDF9] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer transition-colors"
+              >
                 <Plus className="w-4 h-4" />
                 {submitting ? 'Menyimpan...' : isOnline ? 'Simpan Mutasi Kas' : 'Simpan ke Antrean Offline'}
-              </Button>
+              </button>
             </form>
-          </Card>
+          </div>
 
           {/* Cashbook Entries */}
-          <Card className="lg:col-span-7 divide-y divide-slate-100 overflow-hidden">
+          <div className="lg:col-span-7 bg-white border border-[#EDE4D8] rounded-3xl divide-y divide-[#F3ECE3] shadow-[0_2px_12px_rgba(59,35,22,0.04)] overflow-hidden">
             <div className="p-4 sm:px-5">
-              <h3 className="text-sm font-bold text-slate-900">Buku Kas Usaha</h3>
+              <h3 className="text-sm font-bold text-[#261810]">Buku Kas Usaha</h3>
             </div>
             {ledger.length === 0 ? (
-              <p className="p-5 text-xs text-slate-500">Belum ada mutasi buku kas usaha.</p>
+              <p className="p-5 text-xs text-[#7C6558]">Belum ada mutasi buku kas usaha.</p>
             ) : (
-              <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+              <div className="divide-y divide-[#F3ECE3] max-h-[520px] overflow-y-auto">
                 {ledger.map((entry) => {
                   const isInflow =
                     entry.type === 'sale' || entry.type === 'capital_in' || entry.type === 'loan_repayment';
@@ -417,17 +419,17 @@ export function PosCashAndReportsView({
                     <div key={entry.id} className="p-4 sm:px-5 flex items-center justify-between gap-3 text-xs">
                       <div className="flex items-start gap-2.5 min-w-0">
                         <div
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            isInflow ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                            isInflow ? 'bg-[#E9F7EF] text-[#2E7D4F]' : 'bg-[#FFF1E8] text-[#D95D24]'
                           }`}
                         >
                           {isInflow ? <ArrowDownLeft className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
                         </div>
                         <div className="min-w-0 space-y-0.5">
-                          <p className="font-semibold text-slate-900 truncate">
+                          <p className="font-semibold text-[#261810] truncate">
                             {entry.category || LEDGER_LABELS[entry.type]}
                           </p>
-                          <p className="text-[11px] text-slate-500 truncate">
+                          <p className="text-[11px] text-[#7C6558] truncate">
                             {LEDGER_LABELS[entry.type]} · {formatDateID(entry.entry_date)}
                             {entry.notes ? ` · ${entry.notes}` : ''}
                           </p>
@@ -435,7 +437,7 @@ export function PosCashAndReportsView({
                       </div>
                       <span
                         className={`font-mono tabular-nums font-bold shrink-0 ${
-                          isInflow ? 'text-emerald-700' : 'text-red-600'
+                          isInflow ? 'text-[#2E7D4F]' : 'text-[#D95D24]'
                         }`}
                       >
                         {isInflow ? '+' : '-'}
@@ -446,35 +448,35 @@ export function PosCashAndReportsView({
                 })}
               </div>
             )}
-          </Card>
+          </div>
         </div>
       )}
 
       {subSection === 'audit' && (
-        <Card className="divide-y divide-slate-100 overflow-hidden">
+        <div className="bg-white border border-[#EDE4D8] rounded-3xl divide-y divide-[#F3ECE3] shadow-[0_2px_12px_rgba(59,35,22,0.04)] overflow-hidden">
           <div className="p-4 sm:px-5">
-            <h3 className="text-sm font-bold text-slate-900">Riwayat Perubahan POS & Kas</h3>
+            <h3 className="text-sm font-bold text-[#261810]">Riwayat Perubahan POS & Kas</h3>
           </div>
           {auditLogs.length === 0 ? (
-            <p className="p-5 text-xs text-slate-500">Belum ada catatan aktivitas sistem.</p>
+            <p className="p-5 text-xs text-[#7C6558]">Belum ada catatan aktivitas sistem.</p>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+            <div className="divide-y divide-[#F3ECE3] max-h-[520px] overflow-y-auto">
               {auditLogs.map((log) => (
                 <div key={log.id} className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-start justify-between gap-2 text-xs">
                   <div className="space-y-0.5 min-w-0">
-                    <p className="font-semibold text-slate-900">{log.summary}</p>
-                    <p className="text-[11px] text-slate-500">
+                    <p className="font-semibold text-[#261810]">{log.summary}</p>
+                    <p className="text-[11px] text-[#7C6558]">
                       {log.actor_name} · {log.action}
                     </p>
                   </div>
-                  <span className="text-[11px] text-slate-400 shrink-0">
+                  <span className="text-[11px] text-[#9B867A] shrink-0">
                     {formatDateTimeID(log.created_at)}
                   </span>
                 </div>
               ))}
             </div>
           )}
-        </Card>
+        </div>
       )}
     </div>
   );

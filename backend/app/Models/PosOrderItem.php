@@ -13,7 +13,9 @@ class PosOrderItem extends Model
     protected $fillable = [
         'pos_order_id',
         'product_id',
+        'variant_id',
         'product_name',
+        'variant_name',
         'unit_price',
         'cost_price',
         'quantity',
@@ -24,11 +26,11 @@ class PosOrderItem extends Model
     protected function casts(): array
     {
         return [
-            'unit_price' => 'decimal:2',
-            'cost_price' => 'decimal:2',
-            'quantity' => 'integer',
-            'line_total' => 'decimal:2',
-            'line_cost' => 'decimal:2',
+            'unit_price' => 'integer',
+            'cost_price' => 'integer',
+            'quantity' => 'float',
+            'line_total' => 'integer',
+            'line_cost' => 'integer',
         ];
     }
 
@@ -40,5 +42,10 @@ class PosOrderItem extends Model
     public function product(): BelongsTo
     {
         return $this->belongsTo(BusinessProduct::class, 'product_id');
+    }
+
+    public function variant(): BelongsTo
+    {
+        return $this->belongsTo(BusinessProductVariant::class, 'variant_id');
     }
 }

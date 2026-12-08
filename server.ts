@@ -129,7 +129,8 @@ function sendError(res: Response, message: string, status = 400, errors?: Record
 }
 
 function getTokenExpirationIso(): string {
-  const rawMinutes = Number(process.env.SANCTUM_TOKEN_EXPIRATION);
+  const rawStr = (process.env.SANCTUM_TOKEN_EXPIRATION ?? '').trim();
+  const rawMinutes = rawStr === '' ? NaN : Number(rawStr);
   const minutes = Number.isFinite(rawMinutes) && rawMinutes >= 1 ? Math.floor(rawMinutes) : 10080;
   return new Date(Date.now() + minutes * 60_000).toISOString();
 }
@@ -1117,22 +1118,33 @@ export function createApiApp(): express.Express {
     if (!name || !['income', 'expense'].includes(type)) {
       return sendError(res, 'Validasi gagal', 422, { name: ['Nama dan jenis kategori wajib diisi.'] });
     }
-    const cat = mutateDb((state) => {
-      const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
-      const item = {
-        id: nextId(state, 'categories'),
-        family_id: famId,
-        user_id: req.userId!,
-        name: String(name).trim(),
-        type,
-        icon: icon || 'Tag',
-        color: color || (type === 'income' ? '#059669' : '#ef4444'),
-        is_system: false,
-      };
-      state.categories.push(item);
-      return item;
-    });
-    return sendSuccess(res, 'Kategori berhasil ditambahkan', cat, 201);
+    try {
+      const cat = mutateDb((state) => {
+        const famId = getUserFamilyIds(state, req.userId!)[0] ?? null;
+        if (famId != null) {
+          const membership = getUserFamilyMembership(state, req.userId!, famId);
+          if (membership?.role === 'viewer') {
+            throw new DomainError('Role Viewer tidak diizinkan menambahkan kategori.', 403);
+          }
+        }
+        const item = {
+          id: nextId(state, 'categories'),
+          family_id: famId,
+          user_id: req.userId!,
+          name: String(name).trim(),
+          type,
+          icon: icon || 'Tag',
+          color: color || (type === 'income' ? '#059669' : '#ef4444'),
+          is_system: false,
+        };
+        state.categories.push(item);
+        return item;
+      });
+      return sendSuccess(res, 'Kategori berhasil ditambahkan', cat, 201);
+    } catch (err) {
+      if (err instanceof DomainError) return sendError(res, err.message, err.status, err.errors);
+      return sendError(res, 'Gagal menambahkan kategori.', 500);
+    }
   });
 
   api.put('/categories/:id', requireAuth, requireAbility('finance'), (req: AuthedRequest, res) => {
@@ -1143,8 +1155,15 @@ export function createApiApp(): express.Express {
         const cat = state.categories.find((c) => c.id === id);
         if (!cat) throw new DomainError('Kategori tidak ditemukan.', 404);
         if (cat.is_system) throw new DomainError('Kategori bawaan sistem tidak dapat diubah.', 422);
-        const famIds = getUserFamilyIds(state, req.userId!);
-        if (cat.user_id !== req.userId && (!cat.family_id || !famIds.includes(cat.family_id))) {
+        if (cat.family_id != null) {
+          const membership = getUserFamilyMembership(state, req.userId!, cat.family_id);
+          if (!membership || membership.role === 'viewer') {
+            throw new DomainError('Akses ditolak.', 403);
+          }
+          if (cat.user_id !== req.userId && membership.role !== 'owner' && membership.role !== 'admin') {
+            throw new DomainError('Akses ditolak.', 403);
+          }
+        } else if (cat.user_id !== req.userId) {
           throw new DomainError('Akses ditolak.', 403);
         }
         if (name) cat.name = String(name).trim();
@@ -1165,8 +1184,15 @@ export function createApiApp(): express.Express {
         const cat = state.categories.find((c) => c.id === id);
         if (!cat) throw new DomainError('Kategori tidak ditemukan.', 404);
         if (cat.is_system) throw new DomainError('Kategori bawaan sistem tidak dapat dihapus.', 422);
-        const famIds = getUserFamilyIds(state, req.userId!);
-        if (cat.user_id !== req.userId && (!cat.family_id || !famIds.includes(cat.family_id))) {
+        if (cat.family_id != null) {
+          const membership = getUserFamilyMembership(state, req.userId!, cat.family_id);
+          if (!membership || membership.role === 'viewer') {
+            throw new DomainError('Akses ditolak.', 403);
+          }
+          if (cat.user_id !== req.userId && membership.role !== 'owner' && membership.role !== 'admin') {
+            throw new DomainError('Akses ditolak.', 403);
+          }
+        } else if (cat.user_id !== req.userId) {
           throw new DomainError('Akses ditolak.', 403);
         }
         state.categories = state.categories.filter((c) => c.id !== id);
@@ -2524,8 +2550,11 @@ export function createApiApp(): express.Express {
     try {
       assertBusinessAccess(state, req.userId!, Number(req.params.id), 'view');
       const order = hydratePosOrder(state, Number(req.params.orderId));
-      if (!order || order.business_id !== Number(req.params.id)) {
+      if (!order) {
         return sendError(res, 'Order POS tidak ditemukan.', 404);
+      }
+      if (order.business_id !== Number(req.params.id)) {
+        return sendError(res, 'Order POS tidak dimiliki oleh usaha ini.', 403);
       }
       return sendSuccess(res, 'Detail order POS berhasil dimuat', order);
     } catch (err) {

@@ -161,10 +161,53 @@ test('2. Public registration is disabled by default (403) and enforces 10-char p
   assert.equal(created.status, 201);
   assert.ok(created.json.data.token);
   assert.equal(created.json.data.device_type, 'web');
+
+  // Owner can invite/create family member even when ALLOW_REGISTRATION=false
+  delete process.env.ALLOW_REGISTRATION;
+  const owner = await loginAs('andi@familyfinance.id', 'web');
+  const invited = await apiFetch('/api/v1/families/1/members', {
+    method: 'POST',
+    token: owner.token,
+    body: {
+      name: 'Adik Kasir',
+      email: 'adik@familyfinance.id',
+      role: 'member',
+      relationship: 'Adik',
+      password: 'AdikPassword123!',
+    },
+  });
+  assert.equal(invited.status, 201);
+
+  const memberLogin = await loginAs('adik@familyfinance.id', 'web', 'AdikPassword123!');
+  assert.ok(memberLogin.token);
+  // New member cannot invite other members or enable public registration
+  assert.equal(
+    (
+      await apiFetch('/api/v1/families/1/members', {
+        method: 'POST',
+        token: memberLogin.token,
+        body: { name: 'Teman', email: 'teman@example.com', role: 'member', password: 'Password1234!' },
+      })
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await apiFetch('/api/v1/auth/register', {
+        method: 'POST',
+        body: { name: 'Publik', email: 'publik@example.com', password: 'Password1234!' },
+      })
+    ).status,
+    403
+  );
 });
 
-test('3. Token expiration, device listing, individual device revocation, and global revocation on password change', async () => {
+test('3. Token expiration reads SANCTUM_TOKEN_EXPIRATION in minutes, device listing, individual device revocation, and global revocation on password change', async () => {
+  process.env.SANCTUM_TOKEN_EXPIRATION = '30';
+  const beforeMs = Date.now();
   const webSession = await loginAs('andi@familyfinance.id', 'web');
+  const diffMin = (new Date(webSession.expires_at).getTime() - beforeMs) / 60_000;
+  assert.ok(diffMin >= 29 && diffMin <= 31, `Expected ~30 mins expiration, got ${diffMin}`);
   const posSession = await loginAs('andi@familyfinance.id', 'cashier');
 
   // List active devices
@@ -337,25 +380,115 @@ test('5 & 6. Cashier device_type gets pos ability only: full POS access, 403 def
   assert.equal(exportOk.status, 200);
 });
 
-test('7. Businesses and all POS sub-resources are strictly owner-only (family co-members get 403)', async () => {
+test('7. Businesses allow owner & registered family members (non-viewer full edit, viewer read-only, outsider 403)', async () => {
+  // Add a viewer in family 1 and an outsider not in family 1
+  const andi = await loginAs('andi@familyfinance.id', 'web');
+  const viewerInvite = await apiFetch('/api/v1/families/1/members', {
+    method: 'POST',
+    token: andi.token,
+    body: {
+      name: 'Viewer Keluarga',
+      email: 'viewer.bisnis@familyfinance.id',
+      role: 'viewer',
+      relationship: 'Keluarga',
+      password: 'ViewerPass123!',
+    },
+  });
+  assert.equal(viewerInvite.status, 201);
+
+  process.env.ALLOW_REGISTRATION = 'true';
+  const outsiderReg = await apiFetch('/api/v1/auth/register', {
+    method: 'POST',
+    body: {
+      name: 'Orang Luar',
+      email: 'outsider@example.com',
+      password: 'OutsiderPass123!',
+      family_name: 'Keluarga Lain',
+    },
+  });
+  assert.equal(outsiderReg.status, 201);
+  const outsiderToken = outsiderReg.json.data.token as string;
+  delete process.env.ALLOW_REGISTRATION;
+
+  // Sari (registered family admin/member in family 1) can view & edit all business data including cost_price & cancel
   const sari = await loginAs('sari@familyfinance.id', 'web');
+  const sariList = await apiFetch('/api/v1/businesses', { token: sari.token });
+  assert.equal(sariList.status, 200);
+  assert.equal(sariList.json.data.length, 1);
+  assert.equal(sariList.json.data[0].can_edit, true);
 
-  const list = await apiFetch('/api/v1/businesses', { token: sari.token });
-  assert.equal(list.status, 200);
-  assert.equal(list.json.data.length, 0);
+  assert.equal((await apiFetch('/api/v1/businesses/1', { token: sari.token })).status, 200);
+  const editBiz = await apiFetch('/api/v1/businesses/1', {
+    method: 'PUT',
+    token: sari.token,
+    body: { name: 'Warung Sari & Andi' },
+  });
+  assert.equal(editBiz.status, 200);
 
-  assert.equal((await apiFetch('/api/v1/businesses/1', { token: sari.token })).status, 403);
-  assert.equal((await apiFetch('/api/v1/businesses/1/products', { token: sari.token })).status, 403);
-  assert.equal((await apiFetch('/api/v1/businesses/1/orders', { token: sari.token })).status, 403);
-  assert.equal((await apiFetch('/api/v1/businesses/1/ledger', { token: sari.token })).status, 403);
-  assert.equal((await apiFetch('/api/v1/businesses/1/audit-logs', { token: sari.token })).status, 403);
-  assert.equal(
-    (await apiFetch('/api/v1/businesses/1', { method: 'DELETE', token: sari.token })).status,
-    403
-  );
+  const editProd = await apiFetch('/api/v1/businesses/1/products/1', {
+    method: 'PUT',
+    token: sari.token,
+    body: { cost_price: 11000, stock: 45 },
+  });
+  assert.equal(editProd.status, 200);
+  assert.equal(editProd.json.data.cost_price, 11000);
+
+  const qrisOrder = await apiFetch('/api/v1/businesses/1/orders', {
+    method: 'POST',
+    token: sari.token,
+    body: {
+      items: [{ product_id: 1, quantity: 1 }],
+      payment_method: 'qris',
+    },
+  });
+  assert.equal(qrisOrder.status, 201);
+  const orderId = qrisOrder.json.data.id;
+
+  const cancelOrder = await apiFetch(`/api/v1/businesses/1/orders/${orderId}/cancel`, {
+    method: 'POST',
+    token: sari.token,
+  });
+  assert.equal(cancelOrder.status, 200);
+  assert.equal(cancelOrder.json.data.payment_status, 'cancelled');
+
+  // Viewer in family 1 can read (200) with can_edit=false, but all writes return 403
+  const viewer = await loginAs('viewer.bisnis@familyfinance.id', 'web', 'ViewerPass123!');
+  const viewerList = await apiFetch('/api/v1/businesses', { token: viewer.token });
+  assert.equal(viewerList.status, 200);
+  assert.equal(viewerList.json.data.length, 1);
+  assert.equal(viewerList.json.data[0].can_edit, false);
+
+  assert.equal((await apiFetch('/api/v1/businesses/1', { token: viewer.token })).status, 200);
+  assert.equal((await apiFetch('/api/v1/businesses/1/products', { token: viewer.token })).status, 200);
+  assert.equal((await apiFetch('/api/v1/businesses/1/orders', { token: viewer.token })).status, 200);
+  assert.equal((await apiFetch('/api/v1/businesses/1/ledger', { token: viewer.token })).status, 200);
+  assert.equal((await apiFetch('/api/v1/businesses/1/audit-logs', { token: viewer.token })).status, 200);
+
+  assert.equal((await apiFetch('/api/v1/businesses', { method: 'POST', token: viewer.token, body: { name: 'Dilarang' } })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1', { method: 'PUT', token: viewer.token, body: { name: 'Dilarang' } })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1', { method: 'DELETE', token: viewer.token })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/products', { method: 'POST', token: viewer.token, body: { name: 'X', selling_price: 5000 } })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/products/1', { method: 'PUT', token: viewer.token, body: { cost_price: 1000 } })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/products/1', { method: 'DELETE', token: viewer.token })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/orders', { method: 'POST', token: viewer.token, body: { items: [{ product_id: 1, quantity: 1 }], payment_method: 'cash' } })).status, 403);
+  assert.equal((await apiFetch(`/api/v1/businesses/1/orders/${orderId}/confirm-payment`, { method: 'POST', token: viewer.token })).status, 403);
+  assert.equal((await apiFetch(`/api/v1/businesses/1/orders/${orderId}/cancel`, { method: 'POST', token: viewer.token })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/ledger', { method: 'POST', token: viewer.token, body: { type: 'expense', amount: 10000, entry_date: '2026-11-17', category: 'Kas' } })).status, 403);
+
+  // Outsider gets 403 on all business endpoints and sees 0 in list
+  const outsiderList = await apiFetch('/api/v1/businesses', { token: outsiderToken });
+  assert.equal(outsiderList.status, 200);
+  assert.equal(outsiderList.json.data.length, 0);
+  assert.equal((await apiFetch('/api/v1/businesses/1', { token: outsiderToken })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1', { method: 'PUT', token: outsiderToken, body: { name: 'Hack' } })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1', { method: 'DELETE', token: outsiderToken })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/products', { token: outsiderToken })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/orders', { token: outsiderToken })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/ledger', { token: outsiderToken })).status, 403);
+  assert.equal((await apiFetch('/api/v1/businesses/1/audit-logs', { token: outsiderToken })).status, 403);
 });
 
-test('8. Client-supplied IDs validate ownership (account_id, category_id, product_id, attachment, notification)', async () => {
+test('8. Client-supplied IDs validate ownership (account_id, category_id, product_id, order_id, attachment, notification)', async () => {
   const andi = await loginAs('andi@familyfinance.id', 'web');
 
   // Foreign private account_id = 6 (owned by Sari)
@@ -410,19 +543,32 @@ test('8. Client-supplied IDs validate ownership (account_id, category_id, produc
   });
   assert.equal(foreignNotif.status, 403);
 
-  // Foreign POS product_id when Sari creates her own business and orders Andi's product_id = 1
-  const sari = await loginAs('sari@familyfinance.id', 'web');
-  const sariBizRes = await apiFetch('/api/v1/businesses', {
+  // Cross-business product_id & order_id when outsider creates her own business and targets business 1's product/order
+  process.env.ALLOW_REGISTRATION = 'true';
+  const outsiderReg = await apiFetch('/api/v1/auth/register', {
     method: 'POST',
-    token: sari.token,
-    body: { name: 'Toko Sari', initial_capital: 500000 },
+    body: {
+      name: 'Pemilik Lain',
+      email: 'otherowner@example.com',
+      password: 'OtherOwnerPass123!',
+      family_name: 'Keluarga Lain 2',
+    },
   });
-  assert.equal(sariBizRes.status, 201);
-  const sariBizId = sariBizRes.json.data.id;
+  assert.equal(outsiderReg.status, 201);
+  const outsiderToken = outsiderReg.json.data.token as string;
+  delete process.env.ALLOW_REGISTRATION;
 
-  const foreignProductOrder = await apiFetch(`/api/v1/businesses/${sariBizId}/orders`, {
+  const otherBizRes = await apiFetch('/api/v1/businesses', {
     method: 'POST',
-    token: sari.token,
+    token: outsiderToken,
+    body: { name: 'Toko Lain', initial_capital: 500000 },
+  });
+  assert.equal(otherBizRes.status, 201);
+  const otherBizId = otherBizRes.json.data.id;
+
+  const foreignProductOrder = await apiFetch(`/api/v1/businesses/${otherBizId}/orders`, {
+    method: 'POST',
+    token: outsiderToken,
     body: {
       items: [{ product_id: 1, quantity: 1 }],
       payment_method: 'cash',
@@ -431,6 +577,38 @@ test('8. Client-supplied IDs validate ownership (account_id, category_id, produc
     },
   });
   assert.equal(foreignProductOrder.status, 403);
+
+  // Cross-business product edit/delete & order access/cancel return 403
+  assert.equal(
+    (
+      await apiFetch(`/api/v1/businesses/${otherBizId}/products/1`, {
+        method: 'PUT',
+        token: outsiderToken,
+        body: { stock: 99 },
+      })
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await apiFetch(`/api/v1/businesses/${otherBizId}/products/1`, {
+        method: 'DELETE',
+        token: outsiderToken,
+      })
+    ).status,
+    403
+  );
+  const orderOnBiz1 = await apiFetch('/api/v1/businesses/1/orders', {
+    method: 'POST',
+    token: andi.token,
+    body: { items: [{ product_id: 1, quantity: 1 }], payment_method: 'qris' },
+  });
+  assert.equal(orderOnBiz1.status, 201);
+  const order1Id = orderOnBiz1.json.data.id;
+
+  assert.equal((await apiFetch(`/api/v1/businesses/${otherBizId}/orders/${order1Id}`, { token: outsiderToken })).status, 403);
+  assert.equal((await apiFetch(`/api/v1/businesses/${otherBizId}/orders/${order1Id}/confirm-payment`, { method: 'POST', token: outsiderToken })).status, 403);
+  assert.equal((await apiFetch(`/api/v1/businesses/${otherBizId}/orders/${order1Id}/cancel`, { method: 'POST', token: outsiderToken })).status, 403);
 });
 
 test('9. CORS restricts origins to CORS_ALLOWED_ORIGINS and forgot-password requires FRONTEND_URL', async () => {

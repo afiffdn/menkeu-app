@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Edit3, Minus, Package, Plus, Search, Trash2 } from 'lucide-react';
+import { Coffee, Edit3, Minus, Plus, Search, Trash2 } from 'lucide-react';
 import { resolveApiMediaUrl } from '../../services/api';
 import type { BusinessProduct } from '../../types/finance';
 import { formatIDR } from '../../utils/finance';
 import { computeProductMargin } from '../../utils/pos';
-import { Button, Card, EmptyState } from '../ui/Primitives';
+import { Card, EmptyState } from '../ui/Primitives';
 
 interface PosCatalogViewProps {
   products: BusinessProduct[];
@@ -41,9 +41,8 @@ export function PosCatalogView({
 
   return (
     <div className="space-y-4">
-      <Card className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <div className="bg-white border border-[#EDE4D8] rounded-2xl p-3.5 shadow-[0_2px_12px_rgba(59,35,22,0.04)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="relative flex-1 flex items-center">
           <label htmlFor="catalog-search" className="sr-only">
             Cari produk katalog
           </label>
@@ -52,23 +51,34 @@ export function PosCatalogView({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari produk, SKU, atau kategori..."
-            className="w-full h-10 pl-9 pr-3 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-600"
+            placeholder="Cari menu, SKU, atau kategori..."
+            className="w-full h-10 pl-3.5 pr-11 text-sm bg-[#FBF7F2] border border-[#EDE4D8] rounded-xl text-[#261810] placeholder:text-[#9B867A] focus:outline-none focus:border-[#D95D24]"
           />
+          <span
+            aria-hidden="true"
+            className="absolute right-1.5 w-7 h-7 rounded-lg bg-[#D95D24] text-white flex items-center justify-center pointer-events-none"
+          >
+            <Search className="w-3.5 h-3.5" />
+          </span>
         </div>
-        <Button type="button" onClick={onAddProduct} disabled={!isOnline} className="shrink-0">
+        <button
+          type="button"
+          onClick={onAddProduct}
+          disabled={!isOnline}
+          className="h-10 px-4 rounded-xl bg-[#2B1A12] hover:bg-[#1E110B] text-[#FFFDF9] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+        >
           <Plus className="w-4 h-4" />
-          Tambah Produk
-        </Button>
-      </Card>
+          Tambah Menu
+        </button>
+      </div>
 
       {filtered.length === 0 ? (
-        <Card className="p-6">
+        <Card className="p-6 bg-white border-[#EDE4D8]">
           <EmptyState
-            icon={<Package className="w-6 h-6" />}
+            icon={<Coffee className="w-6 h-6 text-[#D95D24]" />}
             title="Belum ada produk di katalog"
-            description="Tambahkan menu atau barang dagangan beserta harga modal dan stok."
-            actionLabel={isOnline ? 'Tambah Produk' : undefined}
+            description="Tambahkan menu makanan, minuman, atau barang dagangan beserta harga modal dan stok."
+            actionLabel={isOnline ? 'Tambah Menu' : undefined}
             onAction={isOnline ? onAddProduct : undefined}
           />
         </Card>
@@ -80,9 +90,12 @@ export function PosCatalogView({
             const isConfirming = confirmDeleteId === product.id;
 
             return (
-              <Card key={product.id} className="p-4 flex flex-col justify-between gap-3">
+              <div
+                key={product.id}
+                className="bg-white border border-[#EDE4D8] rounded-2xl p-4 shadow-[0_2px_10px_rgba(59,35,22,0.04)] flex flex-col justify-between gap-3"
+              >
                 <div className="flex items-start gap-3">
-                  <div className="w-16 h-16 rounded-xl bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
+                  <div className="w-16 h-16 rounded-xl bg-[#F7EFE6] border border-[#EDE4D8] overflow-hidden shrink-0 flex items-center justify-center">
                     {imgUrl ? (
                       <img
                         src={imgUrl}
@@ -91,26 +104,24 @@ export function PosCatalogView({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <Package className="w-6 h-6 text-slate-400" />
+                      <Coffee className="w-6 h-6 text-[#9E6B4B]" />
                     )}
                   </div>
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="text-sm font-bold text-slate-900 truncate">{product.name}</p>
-                    </div>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-sm font-bold text-[#261810] truncate">{product.name}</p>
+                    <p className="text-xs text-[#7C6558]">
                       {product.category}
                       {product.sku ? ` · ${product.sku}` : ''}
                       {!product.is_active ? ' · Nonaktif' : ''}
                     </p>
-                    <p className="text-xs font-mono tabular-nums text-slate-700">
-                      Jual <strong className="text-slate-900">{formatIDR(product.selling_price)}</strong>
+                    <p className="text-xs font-mono tabular-nums text-[#5D493D]">
+                      Jual <strong className="text-[#261810]">{formatIDR(product.selling_price)}</strong>
                       {' · '}Modal {formatIDR(product.cost_price)} ({margin.marginPercent}%)
                     </p>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                <div className="pt-3 border-t border-[#F3ECE3] flex items-center justify-between gap-2">
                   {product.track_stock ? (
                     <div className="flex items-center gap-1.5">
                       <button
@@ -122,13 +133,13 @@ export function PosCatalogView({
                           setBusyId(null);
                         }}
                         aria-label={`Kurangi stok ${product.name}`}
-                        className="w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
+                        className="w-9 h-9 rounded-full border border-[#EDE4D8] bg-[#FBF7F2] text-[#5D493D] hover:bg-[#F3E9DC] disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
                       <span
                         className={`min-w-[68px] text-center text-xs font-mono tabular-nums font-semibold ${
-                          product.stock <= product.low_stock_threshold ? 'text-amber-700' : 'text-slate-800'
+                          product.stock <= product.low_stock_threshold ? 'text-[#B45309]' : 'text-[#261810]'
                         }`}
                       >
                         Stok: {product.stock}
@@ -142,13 +153,13 @@ export function PosCatalogView({
                           setBusyId(null);
                         }}
                         aria-label={`Tambah stok ${product.name}`}
-                        className="w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
+                        className="w-9 h-9 rounded-full bg-[#D95D24] hover:bg-[#C04B15] text-white disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ) : (
-                    <span className="text-xs text-slate-500">Stok tidak dilacak</span>
+                    <span className="text-xs text-[#7C6558]">Stok tidak dilacak</span>
                   )}
 
                   <div className="flex items-center gap-1.5">
@@ -157,7 +168,7 @@ export function PosCatalogView({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          className="h-9 px-2.5 rounded-xl border border-[#EDE4D8] text-xs font-medium text-[#5D493D] hover:bg-[#FBF7F2] cursor-pointer"
                         >
                           Batal
                         </button>
@@ -170,7 +181,7 @@ export function PosCatalogView({
                             setBusyId(null);
                             setConfirmDeleteId(null);
                           }}
-                          className="h-9 px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
+                          className="h-9 px-2.5 rounded-xl bg-[#C8372D] text-white text-xs font-semibold hover:bg-[#A82A21] cursor-pointer"
                         >
                           Hapus
                         </button>
@@ -182,7 +193,7 @@ export function PosCatalogView({
                           disabled={!isOnline}
                           onClick={() => onEditProduct(product)}
                           aria-label={`Edit ${product.name}`}
-                          className="w-9 h-9 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
+                          className="w-9 h-9 rounded-xl border border-[#EDE4D8] bg-[#FBF7F2] text-[#5D493D] hover:bg-[#FFF1E8] hover:text-[#D95D24] disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
                         >
                           <Edit3 className="w-4 h-4" />
                         </button>
@@ -191,7 +202,7 @@ export function PosCatalogView({
                           disabled={!isOnline}
                           onClick={() => setConfirmDeleteId(product.id)}
                           aria-label={`Hapus ${product.name}`}
-                          className="w-9 h-9 rounded-lg border border-slate-200 text-slate-500 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
+                          className="w-9 h-9 rounded-xl border border-[#EDE4D8] bg-[#FBF7F2] text-[#7C6558] hover:text-[#C8372D] hover:bg-red-50 disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -199,7 +210,7 @@ export function PosCatalogView({
                     )}
                   </div>
                 </div>
-              </Card>
+              </div>
             );
           })}
         </div>

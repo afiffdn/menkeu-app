@@ -390,6 +390,7 @@ export interface MultiYearPoint {
 
 export type PosPaymentMethod = 'cash' | 'qris' | 'transfer';
 export type PosPaymentStatus = 'pending' | 'paid' | 'cancelled' | 'expired';
+export type PosReviewStatus = 'none' | 'pending' | 'approved' | 'cancelled';
 export type BusinessLedgerType =
   | 'sale'
   | 'capital_in'
@@ -397,6 +398,39 @@ export type BusinessLedgerType =
   | 'profit_withdrawal'
   | 'owner_loan'
   | 'loan_repayment';
+
+export interface BusinessCategoryItem {
+  id: number;
+  business_id: number;
+  name: string;
+  sync_version?: number;
+  deleted_at?: string | null;
+}
+
+export interface BusinessUnitItem {
+  id: number;
+  business_id: number;
+  name: string;
+  allow_decimal: boolean;
+  sync_version?: number;
+  deleted_at?: string | null;
+}
+
+export interface BusinessProductVariantItem {
+  id: number;
+  business_id: number;
+  product_id: number;
+  name: string;
+  sku?: string | null;
+  barcode?: string | null;
+  selling_price: number;
+  cost_price: number;
+  stock: number;
+  low_stock_threshold: number;
+  is_active: boolean;
+  sync_version?: number;
+  deleted_at?: string | null;
+}
 
 export interface Business {
   id: number;
@@ -415,12 +449,22 @@ export interface Business {
   qris_static_payload?: string | null;
   qris_image_url?: string | null;
   is_active: boolean;
+  tax_enabled?: boolean;
+  tax_rate?: number;
+  tax_inclusive?: boolean;
+  active_cashier_device_id?: string | null;
+  active_cashier_device_name?: string | null;
+  active_cashier_activated_at?: string | null;
+  categories?: BusinessCategoryItem[];
+  units?: BusinessUnitItem[];
   products_count: number;
   inventory_value: number;
   monthly_revenue: number;
   monthly_expense: number;
   monthly_profit: number;
   pending_qris_count: number;
+  sync_version?: number;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -429,9 +473,15 @@ export interface BusinessProduct {
   id: number;
   business_id: number;
   user_id: number;
+  product_type?: 'barang' | 'jasa';
   sku?: string | null;
+  barcode?: string | null;
   name: string;
   category: string;
+  business_category_id?: number | null;
+  business_unit_id?: number | null;
+  unit_name?: string | null;
+  unit_allow_decimal?: boolean;
   selling_price: number;
   cost_price: number;
   stock: number;
@@ -439,6 +489,9 @@ export interface BusinessProduct {
   track_stock: boolean;
   image_url?: string | null;
   is_active: boolean;
+  variants?: BusinessProductVariantItem[];
+  sync_version?: number;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -447,12 +500,24 @@ export interface PosOrderItem {
   id: number;
   pos_order_id: number;
   product_id: number | null;
+  variant_id?: number | null;
   product_name: string;
+  variant_name?: string | null;
   unit_price: number;
+  selling_price?: number;
   cost_price: number;
   quantity: number;
   line_total: number;
   line_cost: number;
+}
+
+export interface PosReviewReason {
+  type: 'insufficient_stock' | 'price_changed' | 'amount_mismatch' | 'product_unavailable' | 'business_inactive';
+  message: string;
+  product_id?: number;
+  variant_id?: number | null;
+  product_name?: string;
+  [key: string]: unknown;
 }
 
 export interface PosOrder {
@@ -467,6 +532,9 @@ export interface PosOrder {
   payment_status: PosPaymentStatus;
   subtotal: number;
   discount_amount: number;
+  tax_enabled?: boolean;
+  tax_rate?: number;
+  tax_inclusive?: boolean;
   tax_amount: number;
   total_amount: number;
   paid_amount: number;
@@ -478,10 +546,121 @@ export interface PosOrder {
   qris_expires_at?: string | null;
   paid_at?: string | null;
   confirmed_by?: string | null;
+  cancelled_at?: string | null;
+  cancelled_by?: number | null;
+  cancel_reason?: string | null;
+  client_uuid?: string | null;
+  device_id?: string | null;
+  sold_at?: string | null;
+  is_offline_sync?: boolean;
+  needs_review?: boolean;
+  review_status?: PosReviewStatus;
+  review_reasons?: PosReviewReason[];
+  reviewed_at?: string | null;
+  reviewed_by?: number | null;
+  review_note?: string | null;
+  client_subtotal?: number | null;
+  client_tax_amount?: number | null;
+  client_total_amount?: number | null;
   notes?: string | null;
   items: PosOrderItem[];
   created_at: string;
   updated_at: string;
+}
+
+export interface PosBatchSaleItemInput {
+  product_id: number;
+  variant_id?: number | null;
+  product_name: string;
+  variant_name?: string | null;
+  selling_price: number;
+  cost_price: number;
+  quantity: number | string;
+}
+
+export interface PosBatchSaleInput {
+  client_uuid: string;
+  device_id?: string | null;
+  business_id: number;
+  sold_at: string;
+  payment_method: 'tunai' | 'cash' | 'qris' | string;
+  customer_name?: string | null;
+  discount_amount?: number;
+  paid_amount?: number | null;
+  client_subtotal?: number | null;
+  client_tax_amount?: number | null;
+  client_total_amount?: number | null;
+  notes?: string | null;
+  items: PosBatchSaleItemInput[];
+}
+
+export interface PosBatchSaleResult {
+  client_uuid: string | null;
+  business_id?: number | null;
+  status: 'diterima' | 'sudah_ada' | 'ditolak';
+  reason: string | null;
+  error_code?: string | null;
+  retryable?: boolean;
+  order_id?: number | null;
+  order_code?: string | null;
+  needs_review?: boolean;
+  review_status?: PosReviewStatus;
+  review_reasons?: PosReviewReason[];
+  server_subtotal?: number;
+  server_tax_amount?: number;
+  server_total_amount?: number;
+  order?: PosOrder;
+}
+
+export interface PosBatchSalesResponse {
+  results: PosBatchSaleResult[];
+  summary: {
+    total: number;
+    diterima: number;
+    sudah_ada: number;
+    ditolak: number;
+    flagged: number;
+  };
+}
+
+export interface PosSyncStockBalance {
+  business_id: number;
+  product_id: number;
+  variant_id: number | null;
+  product_type: 'barang' | 'jasa';
+  track_stock: boolean;
+  stock: number;
+  sync_version: number;
+  deleted_at: string | null;
+  updated_at: string | null;
+}
+
+export interface PosSyncResponse {
+  cursor: string;
+  next_cursor: string;
+  has_more: boolean;
+  per_page: number;
+  server_time: string;
+  businesses: Business[];
+  categories: BusinessCategoryItem[];
+  units: BusinessUnitItem[];
+  products: BusinessProduct[];
+  variants: BusinessProductVariantItem[];
+  stock_balances: PosSyncStockBalance[];
+}
+
+export interface BusinessCashierDevice {
+  id: number;
+  business_id: number;
+  user_id: number | null;
+  user_name?: string | null;
+  device_id: string;
+  device_name?: string | null;
+  is_active: boolean;
+  activated_at: string | null;
+  last_seen_at: string | null;
+  taken_over_at: string | null;
+  taken_over_by_device_id: string | null;
 }
 
 export interface BusinessLedgerEntry {

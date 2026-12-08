@@ -283,32 +283,30 @@ test('POS QRIS order stays pending until confirmed, isolates cashflow from house
     (err: unknown) => err instanceof DomainError && err.status === 422
   );
 
-  // Strict owner-only business isolation: co-members (wife user 2), viewer, and outsider get 403 and do not see owner's business
-  assert.throws(
-    () =>
-      createBusinessProduct(state, 2, biz.id, {
-        name: 'Produk Anggota Keluarga',
-        category: 'Minuman',
-        selling_price: 8000,
-        cost_price: 3000,
-        stock: 15,
-      }),
-    (err: unknown) => err instanceof DomainError && err.status === 403
-  );
+  // Family-scoped business access: registered non-viewer co-member (wife user 2) can read & edit
+  const wifeProduct = createBusinessProduct(state, 2, biz.id, {
+    name: 'Produk Anggota Keluarga',
+    category: 'Minuman',
+    selling_price: 8000,
+    cost_price: 3000,
+    stock: 15,
+  });
+  assert.equal(wifeProduct.cost_price, 3000);
+  const editedByWife = updateBusinessProduct(state, 2, biz.id, wifeProduct.id, {
+    cost_price: 3500,
+  });
+  assert.equal(editedByWife.cost_price, 3500);
 
   const wifeOverview = computeUserBusinessOverview(state, 2, 11, 2026);
-  assert.equal(wifeOverview.count, 0);
-  assert.equal(wifeOverview.total_cash_balance, 0);
+  assert.ok(wifeOverview.count >= 2);
+  assert.ok(wifeOverview.total_cash_balance >= 2100000);
 
-  // Owner audit log captures business, product, order, and ledger actions without leaking notifications to family
+  // Audit log captures actions from both owner and registered family member
   const auditLogs = listBusinessAuditLogs(state, 1, biz.id);
   assert.ok(auditLogs.some((l) => l.action === 'pos_order_paid' && l.user_id === 1));
-  assert.equal(
-    state.notifications.some((n) => n.user_id === 2 && n.title.includes(biz.name)),
-    false
-  );
+  assert.ok(auditLogs.some((l) => l.action === 'product_created' && l.user_id === 2));
 
-  // Viewer member in same family & outsider user get 403 on both view and write
+  // Viewer member in same family can read (audit logs), but gets 403 on write
   const viewerId = 77;
   state.users.push({
     id: viewerId,
@@ -328,10 +326,7 @@ test('POS QRIS order stays pending until confirmed, isolates cashflow from house
     can_view_private: false,
     joined_at: new Date().toISOString(),
   });
-  assert.throws(
-    () => listBusinessAuditLogs(state, viewerId, biz.id),
-    (err: unknown) => err instanceof DomainError && err.status === 403
-  );
+  assert.ok(listBusinessAuditLogs(state, viewerId, biz.id).length > 0);
   assert.throws(
     () => createBusinessProduct(state, viewerId, biz.id, { name: 'Dilarang Viewer', selling_price: 5000 }),
     (err: unknown) => err instanceof DomainError && err.status === 403
@@ -704,11 +699,7 @@ test('deleteBusiness enforces write permissions, cascades business entities, pre
     created_at: new Date().toISOString(),
   });
 
-  // Co-member (wife user 2), viewer, and outsider must all get 403 when attempting to delete owner's business
-  assert.throws(
-    () => deleteBusiness(state, 2, biz.id),
-    (err: unknown) => err instanceof DomainError && err.status === 403
-  );
+  // Viewer in same family and outsider must both get 403 when attempting to delete business
   assert.throws(
     () => deleteBusiness(state, viewerId, biz.id),
     (err: unknown) => err instanceof DomainError && err.status === 403
@@ -718,8 +709,8 @@ test('deleteBusiness enforces write permissions, cascades business entities, pre
     (err: unknown) => err instanceof DomainError && err.status === 403
   );
 
-  // Only owner (user 1) can delete permanently
-  deleteBusiness(state, 1, biz.id);
+  // Co-member (wife user 2, non-viewer in same family) is permitted to delete business
+  deleteBusiness(state, 2, biz.id);
 
   assert.equal(state.businesses.some((b) => b.id === biz.id), false);
   assert.equal(state.business_products.some((p) => p.business_id === biz.id), false);

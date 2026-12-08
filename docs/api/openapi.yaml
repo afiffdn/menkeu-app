@@ -1,10 +1,13 @@
 openapi: 3.1.0
 info:
-  title: Family Finance REST API
-  version: 1.0.0
+  title: Family Finance & Offline-First POS REST API
+  version: 2.0.0
   description: >
-    API-first backend untuk sistem manajemen keuangan pribadi dan keluarga (Web Dashboard & Mobile Android/iOS).
-    Seluruh endpoint terproteksi menggunakan Laravel Sanctum Bearer Token kecuali `/auth/register` dan `/auth/login`.
+    API-first Laravel Sanctum backend untuk manajemen keuangan pribadi/keluarga dan
+    aplikasi kasir POS offline-first (Web Dashboard & Android Cashier App).
+    Token dengan device_type "cashier" memiliki ability ["pos"] (hanya endpoint POS dan sesi auth);
+    endpoint keuangan pribadi/keluarga membutuhkan ability ["finance"] dan menolak token kasir dengan 403.
+    Akses data usaha mengikuti canViewBusiness dan canEditBusiness (pemilik dan anggota keluarga terdaftar; viewer read-only).
 servers:
   - url: http://localhost:8000/api/v1
     description: Local Laravel API Server
@@ -27,7 +30,7 @@ components:
         message:
           type: string
         data:
-          type: object
+          nullable: true
     ErrorEnvelope:
       type: object
       properties:
@@ -54,7 +57,7 @@ components:
           type: integer
           nullable: true
         amount:
-          type: number
+          type: integer
           example: 150000
         space:
           type: string
@@ -62,22 +65,189 @@ components:
         transaction_date:
           type: string
           format: date
-          example: "2026-11-17"
+          example: "2026-12-03"
         notes:
           type: string
+          nullable: true
         idempotency_key:
           type: string
         attachment_id:
           type: integer
           nullable: true
+    OfflineSaleItemInput:
+      type: object
+      required: [product_id, product_name, selling_price, cost_price, quantity]
+      properties:
+        product_id:
+          type: integer
+        variant_id:
+          type: integer
+          nullable: true
+        product_name:
+          type: string
+          description: Salinan nama produk saat transaksi dilakukan offline
+        variant_name:
+          type: string
+          nullable: true
+        selling_price:
+          type: integer
+          minimum: 0
+          description: Salinan harga jual satuan (rupiah bulat) saat transaksi
+        cost_price:
+          type: integer
+          minimum: 0
+          description: Salinan harga modal satuan (rupiah bulat) saat transaksi
+        quantity:
+          type: number
+          description: Jumlah desimal maksimal 3 angka di belakang koma (mendukung string koma/titik)
+          example: 1.5
+    OfflineBatchSaleInput:
+      type: object
+      required: [client_uuid, business_id, sold_at, payment_method, items]
+      properties:
+        client_uuid:
+          type: string
+          format: uuid
+        device_id:
+          type: string
+          nullable: true
+        business_id:
+          type: integer
+        sold_at:
+          type: string
+          format: date-time
+        payment_method:
+          type: string
+          enum: [tunai, cash, qris]
+        customer_name:
+          type: string
+          nullable: true
+        discount_amount:
+          type: integer
+          minimum: 0
+        paid_amount:
+          type: integer
+          minimum: 0
+          nullable: true
+        client_subtotal:
+          type: integer
+          nullable: true
+        client_tax_amount:
+          type: integer
+          nullable: true
+        client_total_amount:
+          type: integer
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/OfflineSaleItemInput"
+    OfflineBatchSaleResult:
+      type: object
+      properties:
+        client_uuid:
+          type: string
+          format: uuid
+          nullable: true
+        business_id:
+          type: integer
+          nullable: true
+        status:
+          type: string
+          enum: [diterima, sudah_ada, ditolak]
+        reason:
+          type: string
+          nullable: true
+        error_code:
+          type: string
+          nullable: true
+        retryable:
+          type: boolean
+        order_id:
+          type: integer
+          nullable: true
+        order_code:
+          type: string
+          nullable: true
+        needs_review:
+          type: boolean
+        review_status:
+          type: string
+          enum: [none, pending, approved, cancelled]
+        review_reasons:
+          type: array
+          items:
+            type: object
+        server_subtotal:
+          type: integer
+        server_tax_amount:
+          type: integer
+        server_total_amount:
+          type: integer
+    PosSyncResponse:
+      type: object
+      properties:
+        cursor:
+          type: string
+        next_cursor:
+          type: string
+        has_more:
+          type: boolean
+        per_page:
+          type: integer
+        server_time:
+          type: string
+          format: date-time
+        businesses:
+          type: array
+          items:
+            type: object
+        categories:
+          type: array
+          items:
+            type: object
+        units:
+          type: array
+          items:
+            type: object
+        products:
+          type: array
+          items:
+            type: object
+        variants:
+          type: array
+          items:
+            type: object
+        stock_balances:
+          type: array
+          items:
+            type: object
+    CashierDevicePayload:
+      type: object
+      required: [device_id]
+      properties:
+        device_id:
+          type: string
+        device_name:
+          type: string
+          nullable: true
+        force_takeover:
+          type: boolean
 
 security:
   - bearerAuth: []
 
 paths:
+  # ------------------------------------------------------------------
+  # Public Authentication Endpoints
+  # ------------------------------------------------------------------
   /auth/register:
     post:
-      summary: Registrasi pengguna baru
+      summary: Registrasi pengguna baru (hanya aktif jika ALLOW_REGISTRATION=true)
       security: []
       requestBody:
         required: true
@@ -89,14 +259,17 @@ paths:
               properties:
                 name: { type: string }
                 email: { type: string, format: email }
-                password: { type: string, minLength: 6 }
+                password: { type: string, minLength: 10 }
                 family_name: { type: string }
+                device_name: { type: string }
+                device_type: { type: string, enum: [web, mobile, cashier] }
       responses:
         "201": { description: Registrasi berhasil }
+        "403": { description: Registrasi publik dinonaktifkan }
         "422": { description: Validasi gagal }
   /auth/login:
     post:
-      summary: Login dan dapatkan Sanctum Bearer token
+      summary: Login dan dapatkan Sanctum Bearer token (rate limit 5x/menit per email+IP)
       security: []
       requestBody:
         required: true
@@ -109,19 +282,550 @@ paths:
                 email: { type: string, format: email }
                 password: { type: string }
                 device_name: { type: string }
+                device_type: { type: string, enum: [web, mobile, cashier], default: web }
       responses:
         "200": { description: Login berhasil }
-        "401": { description: Kredensial salah }
+        "422": { description: Kredensial salah }
+        "429": { description: Terlalu banyak percobaan login }
+  /auth/forgot-password:
+    post:
+      summary: Minta tautan reset kata sandi (menggunakan FRONTEND_URL)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200": { description: Permintaan reset diproses }
+  /auth/reset-password:
+    post:
+      summary: Reset kata sandi dan cabut seluruh token aktif pengguna
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, token, password, password_confirmation]
+              properties:
+                email: { type: string, format: email }
+                token: { type: string }
+                password: { type: string, minLength: 10 }
+                password_confirmation: { type: string, minLength: 10 }
+      responses:
+        "200": { description: Kata sandi direset dan semua token dicabut }
+
+  # ------------------------------------------------------------------
+  # Token-Scoped Media & Optional QRIS Webhook
+  # ------------------------------------------------------------------
+  /business-media/products/{product}/{token}:
+    get:
+      summary: Ambil gambar produk (JPG/WEBP) menggunakan media token
+      security: []
+      parameters:
+        - { name: product, in: path, required: true, schema: { type: integer } }
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: File gambar produk }
+        "404": { description: Tidak ditemukan }
+  /business-media/businesses/{business}/qris/{token}:
+    get:
+      summary: Ambil gambar QRIS statis usaha (PNG/JPG) menggunakan media token
+      security: []
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: File gambar QRIS statis }
+        "404": { description: Tidak ditemukan }
+  /pos/qris/webhook:
+    post:
+      summary: Webhook payment gateway QRIS opsional (nonaktif/503 jika tidak dikonfigurasi)
+      security: []
+      responses:
+        "200": { description: Notifikasi webhook diproses }
+        "401": { description: Signature tidak valid }
+        "503": { description: Webhook belum dikonfigurasi }
+
+  # ------------------------------------------------------------------
+  # Auth Session (accessible by 'pos' and '*' tokens)
+  # ------------------------------------------------------------------
   /auth/logout:
     post:
-      summary: Logout dan hapus token aktif
+      summary: Logout dan hapus token aktif saat ini
       responses:
         "200": { description: Logout berhasil }
+  /auth/refresh:
+    post:
+      summary: Terbitkan ulang token baru dan cabut token lama
+      responses:
+        "200": { description: Token diperbarui }
   /auth/me:
     get:
-      summary: Ambil profil pengguna dan daftar keluarga
+      summary: Ambil profil pengguna, keluarga, device_type, dan abilities aktif
       responses:
         "200": { description: Profil berhasil dimuat }
+    put:
+      summary: Perbarui profil pengguna (hanya token finance / web / mobile)
+      responses:
+        "200": { description: Profil diperbarui }
+        "403": { description: Token kasir POS ditolak }
+
+  # ------------------------------------------------------------------
+  # Offline-First POS Sync & Batch Ingestion (ability: pos)
+  # ------------------------------------------------------------------
+  /pos/sync:
+    get:
+      summary: Sinkronisasi inkremental usaha, kategori, satuan, produk, varian, saldo stok, dan pengaturan pajak (termasuk soft delete)
+      parameters:
+        - { name: cursor, in: query, required: false, schema: { type: string }, description: "Cursor numerik terakhir (kosong/0 untuk sinkron awal)" }
+        - { name: per_page, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: business_id, in: query, required: false, schema: { type: integer }, description: "Filter satu usaha (harus lolos canViewBusiness)" }
+      responses:
+        "200":
+          description: Perubahan berhasil dimuat beserta next_cursor dan has_more
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PosSyncResponse"
+        "403": { description: Tidak memiliki akses ke usaha yang diminta }
+        "422": { description: Format cursor tidak valid }
+  /pos/sales/batch:
+    post:
+      summary: Unggah batch penjualan offline dari perangkat kasir Android/Web (idempoten via client_uuid; menandai selisih harga/total/stok kurang untuk diperiksa pemilik)
+      parameters:
+        - { name: X-Device-Id, in: header, required: false, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sales]
+              properties:
+                device_id: { type: string }
+                sales:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    $ref: "#/components/schemas/OfflineBatchSaleInput"
+      responses:
+        "200":
+          description: Hasil per transaksi (diterima, sudah_ada, atau ditolak beserta alasan tanpa memblokir item lain)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          results:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/OfflineBatchSaleResult"
+                          summary:
+                            type: object
+                            properties:
+                              total: { type: integer }
+                              diterima: { type: integer }
+                              sudah_ada: { type: integer }
+                              ditolak: { type: integer }
+                              flagged: { type: integer }
+        "403": { description: Seluruh transaksi ditolak karena akses usaha dilarang }
+
+  # ------------------------------------------------------------------
+  # Businesses, Cashier Device Takeover & Flagged Order Review (ability: pos)
+  # ------------------------------------------------------------------
+  /businesses:
+    get:
+      summary: Daftar usaha yang dapat diakses pengguna (owner & anggota keluarga terdaftar)
+      responses:
+        "200": { description: Daftar usaha }
+    post:
+      summary: Buat usaha baru (non-viewer)
+      responses:
+        "201": { description: Usaha dibuat }
+        "403": { description: Viewer dilarang membuat usaha }
+  /businesses/{business}:
+    get:
+      summary: Detail usaha, pengaturan pajak, dan perangkat kasir aktif
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Detail usaha }
+        "403": { description: Akses ditolak }
+    put:
+      summary: Perbarui profil, modal, atau pengaturan pajak usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Usaha diperbarui }
+        "403": { description: Viewer/orang luar ditolak }
+    delete:
+      summary: Soft-delete usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Usaha dihapus }
+  /businesses/{business}/qris-image:
+    post:
+      summary: Unggah gambar QRIS statis (PNG atau JPG maksimal 2 MB, verifikasi magic bytes)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Gambar QRIS diperbarui }
+  /businesses/{business}/cashier-device:
+    get:
+      summary: Cek perangkat kasir aktif saat ini pada usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Status perangkat kasir aktif }
+        "403": { description: Akses ditolak }
+  /businesses/{business}/cashier-device/activate:
+    post:
+      summary: Daftarkan perangkat kasir aktif (mengembalikan 409 jika sudah ada perangkat lain kecuali force_takeover=true)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CashierDevicePayload"
+      responses:
+        "200": { description: Perangkat kasir aktif didaftarkan }
+        "403": { description: Viewer/orang luar ditolak }
+        "409": { description: Konflik perangkat kasir aktif }
+  /businesses/{business}/cashier-device/takeover:
+    post:
+      summary: Ambil alih sesi perangkat kasir aktif untuk usaha (penjualan tertunda perangkat lama tetap diterima)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CashierDevicePayload"
+      responses:
+        "200": { description: Ambil alih berhasil }
+        "403": { description: Viewer/orang luar ditolak }
+
+  /businesses/{business}/categories:
+    get:
+      summary: Daftar kategori produk per usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Daftar kategori }
+    post:
+      summary: Tambah kategori produk usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "201": { description: Kategori ditambahkan }
+  /businesses/{business}/categories/{category}:
+    put:
+      summary: Ubah nama kategori produk usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: category, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Kategori diperbarui }
+    delete:
+      summary: Soft-delete kategori produk usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: category, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Kategori dihapus }
+
+  /businesses/{business}/units:
+    get:
+      summary: Daftar satuan produk per usaha (termasuk flag allow_decimal)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Daftar satuan }
+    post:
+      summary: Tambah satuan produk usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "201": { description: Satuan ditambahkan }
+  /businesses/{business}/units/{unit}:
+    put:
+      summary: Ubah satuan produk usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: unit, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Satuan diperbarui }
+    delete:
+      summary: Soft-delete satuan produk usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: unit, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Satuan dihapus }
+
+  /businesses/{business}/products:
+    get:
+      summary: Daftar produk POS usaha beserta varian & stok dari buku mutasi stok
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Daftar produk }
+    post:
+      summary: Tambah produk barang/jasa dengan foto JPG/WEBP <= 512 KB dan barcode unik per usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "201": { description: Produk ditambahkan }
+  /businesses/{business}/products/{product}:
+    put:
+      summary: Ubah produk usaha (dilarang mengubah saldo stok langsung; wajib via stock-movements)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: product, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Produk diperbarui }
+        "422": { description: Gagal validasi / percobaan edit stok langsung }
+    delete:
+      summary: Soft-delete produk usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: product, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Produk dihapus }
+
+  /businesses/{business}/products/{product}/variants:
+    get:
+      summary: Daftar varian produk
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: product, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Daftar varian }
+    post:
+      summary: Tambah varian produk
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: product, in: path, required: true, schema: { type: integer } }
+      responses:
+        "201": { description: Varian ditambahkan }
+  /businesses/{business}/products/{product}/variants/{variant}:
+    put:
+      summary: Ubah varian produk
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: product, in: path, required: true, schema: { type: integer } }
+        - { name: variant, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Varian diperbarui }
+    delete:
+      summary: Soft-delete varian produk
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: product, in: path, required: true, schema: { type: integer } }
+        - { name: variant, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Varian dihapus }
+
+  /businesses/{business}/stock-movements:
+    get:
+      summary: Buku mutasi stok produk & varian (masuk, penyesuaian, jual, batal)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: product_id, in: query, schema: { type: integer } }
+        - { name: variant_id, in: query, schema: { type: integer } }
+        - { name: reason, in: query, schema: { type: string, enum: [masuk, penyesuaian, jual, batal] } }
+      responses:
+        "200": { description: Daftar mutasi stok }
+    post:
+      summary: Catat mutasi stok masuk atau penyesuaian (jumlah desimal maksimal 3 angka di belakang koma)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_id, reason]
+              properties:
+                product_id: { type: integer }
+                variant_id: { type: integer, nullable: true }
+                reason: { type: string, enum: [masuk, penyesuaian] }
+                quantity: { type: number, nullable: true }
+                quantity_delta: { type: number, nullable: true }
+                actual_stock: { type: number, nullable: true }
+                notes: { type: string, nullable: true }
+      responses:
+        "201": { description: Mutasi stok tercatat }
+  /businesses/{business}/products/{product}/stock-movements:
+    post:
+      summary: Catat mutasi stok untuk produk tertentu
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: product, in: path, required: true, schema: { type: integer } }
+      responses:
+        "201": { description: Mutasi stok tercatat }
+
+  /businesses/{business}/orders:
+    get:
+      summary: Daftar order POS usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: status, in: query, schema: { type: string, enum: [all, pending, paid, cancelled, expired] } }
+      responses:
+        "200": { description: Riwayat order POS }
+    post:
+      summary: Buat order POS online (menggunakan pengaturan pajak server, mendukung X-Idempotency-Key)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: X-Idempotency-Key, in: header, required: false, schema: { type: string } }
+      responses:
+        "201": { description: Order POS dibuat }
+  /businesses/{business}/orders/flagged:
+    get:
+      summary: Daftar penjualan offline yang ditandai untuk diperiksa pemilik (stok kurang / harga berubah / selisih total)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: review_status, in: query, schema: { type: string, enum: [pending, approved, cancelled, all], default: pending } }
+      responses:
+        "200": { description: Daftar order bertanda }
+        "403": { description: Akses ditolak }
+  /businesses/{business}/orders/{order}:
+    get:
+      summary: Detail order POS
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: order, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Detail order POS }
+    put:
+      summary: Ditolak (422) — order penjualan tidak dapat diedit
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: order, in: path, required: true, schema: { type: integer } }
+      responses:
+        "422": { description: Order penjualan tidak dapat diedit }
+    patch:
+      summary: Ditolak (422) — order penjualan tidak dapat diedit
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: order, in: path, required: true, schema: { type: integer } }
+      responses:
+        "422": { description: Order penjualan tidak dapat diedit }
+    delete:
+      summary: Ditolak (422) — order penjualan tidak dapat dihapus
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: order, in: path, required: true, schema: { type: integer } }
+      responses:
+        "422": { description: Order penjualan tidak dapat dihapus }
+  /businesses/{business}/orders/{order}/confirm-payment:
+    post:
+      summary: Konfirmasi manual pembayaran QRIS statis ("Sudah terbayar")
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: order, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Pembayaran terkonfirmasi }
+  /businesses/{business}/orders/{order}/approve:
+    post:
+      summary: Setujui penjualan offline yang ditandai setelah pemeriksaan pemilik
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: order, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "200": { description: Penjualan disetujui }
+        "403": { description: Viewer/orang luar ditolak }
+  /businesses/{business}/orders/{order}/cancel:
+    post:
+      summary: Batalkan order POS dengan alasan (mengembalikan stok dan kas tepat satu kali secara idempoten)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+        - { name: order, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 3 }
+      responses:
+        "200": { description: Order dibatalkan dan stok/kas dipulihkan }
+
+  /businesses/{business}/ledger:
+    get:
+      summary: Buku kas usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Buku kas usaha }
+    post:
+      summary: Catat mutasi kas usaha (capital_in, expense, profit_withdrawal, owner_loan, loan_repayment)
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "201": { description: Mutasi kas tercatat }
+  /businesses/{business}/audit-logs:
+    get:
+      summary: Log audit perubahan POS & perangkat kasir usaha
+      parameters:
+        - { name: business, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Catatan audit log }
+
+  # ------------------------------------------------------------------
+  # Personal & Family Finance (ability: finance — 403 for cashier token)
+  # ------------------------------------------------------------------
+  /auth/password:
+    put:
+      summary: Ganti kata sandi dan cabut seluruh token aktif pengguna
+      responses:
+        "200": { description: Kata sandi diubah dan token dicabut }
+  /auth/devices:
+    get:
+      summary: Daftar sesi perangkat token Sanctum aktif
+      responses:
+        "200": { description: Daftar perangkat }
+  /auth/devices/{tokenId}:
+    delete:
+      summary: Cabut token perangkat tertentu
+      parameters:
+        - { name: tokenId, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Token perangkat dicabut }
+
   /dashboard/summary:
     get:
       summary: Ringkasan KPI keuangan dashboard
@@ -148,6 +852,7 @@ paths:
       summary: Daftar transaksi terbaru
       responses:
         "200": { description: Transaksi terbaru }
+
   /families:
     get:
       summary: Daftar keluarga pengguna
@@ -157,28 +862,42 @@ paths:
       summary: Buat keluarga baru
       responses:
         "201": { description: Keluarga berhasil dibuat }
-  /families/{id}:
+  /families/{family}:
     get:
       summary: Detail keluarga dan daftar anggota
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: family, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Detail keluarga }
-  /families/{id}/members:
-    post:
-      summary: Undang atau tambahkan anggota keluarga
+    put:
+      summary: Perbarui informasi keluarga
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: family, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Keluarga diperbarui }
+  /families/{family}/members:
+    post:
+      summary: Buat/undang akun anggota keluarga oleh pemilik (tetap berfungsi walau ALLOW_REGISTRATION=false)
+      parameters:
+        - { name: family, in: path, required: true, schema: { type: integer } }
       responses:
         "201": { description: Anggota ditambahkan }
-  /families/{id}/members/{memberId}:
+  /families/{family}/members/{memberId}:
+    patch:
+      summary: Ubah peran atau izin anggota keluarga
+      parameters:
+        - { name: family, in: path, required: true, schema: { type: integer } }
+        - { name: memberId, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Anggota diperbarui }
     delete:
       summary: Hapus anggota keluarga
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: family, in: path, required: true, schema: { type: integer } }
         - { name: memberId, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Anggota dihapus }
+
   /accounts:
     get:
       summary: Daftar akun keuangan yang dapat diakses pengguna
@@ -188,13 +907,73 @@ paths:
       summary: Tambah akun keuangan baru
       responses:
         "201": { description: Akun ditambahkan }
-  /accounts/{id}/transactions:
+  /accounts/{account}:
+    get:
+      summary: Detail akun keuangan
+      parameters:
+        - { name: account, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Detail akun }
+    put:
+      summary: Perbarui akun keuangan
+      parameters:
+        - { name: account, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Akun diperbarui }
+    delete:
+      summary: Hapus akun keuangan
+      parameters:
+        - { name: account, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Akun dihapus }
+  /accounts/{account}/transactions:
     get:
       summary: Riwayat mutasi transaksi akun
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: account, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Mutasi akun }
+
+  /categories:
+    get:
+      summary: Daftar kategori transaksi keuangan
+      responses:
+        "200": { description: Daftar kategori }
+    post:
+      summary: Buat kategori transaksi keuangan baru
+      responses:
+        "201": { description: Kategori dibuat }
+  /categories/{category}:
+    put:
+      summary: Ubah kategori transaksi keuangan
+      parameters:
+        - { name: category, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Kategori diperbarui }
+    delete:
+      summary: Hapus kategori transaksi keuangan
+      parameters:
+        - { name: category, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Kategori dihapus }
+
+  /transactions/export:
+    get:
+      summary: Ekspor CSV/Excel transaksi (dilindungi auth:sanctum + ability:finance)
+      responses:
+        "200": { description: File ekspor transaksi }
+  /attachments:
+    post:
+      summary: Unggah lampiran bukti transaksi (terverifikasi kepemilikan)
+      responses:
+        "201": { description: Lampiran tersimpan }
+  /attachments/{attachment}:
+    get:
+      summary: Unduh lampiran bukti transaksi (dilindungi auth:sanctum + ability:finance + ownership)
+      parameters:
+        - { name: attachment, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: File lampiran }
   /transactions:
     get:
       summary: Daftar transaksi dengan pagination & filter
@@ -212,25 +991,26 @@ paths:
               $ref: "#/components/schemas/TransactionRequest"
       responses:
         "201": { description: Transaksi disimpan }
-  /transactions/{id}:
+  /transactions/{transaction}:
     get:
       summary: Detail transaksi
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: transaction, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Detail transaksi }
     put:
       summary: Ubah transaksi dan hitung ulang saldo akun
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: transaction, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Transaksi diperbarui }
     delete:
       summary: Soft-delete transaksi dan kembalikan saldo akun
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: transaction, in: path, required: true, schema: { type: integer } }
       responses:
         "200": { description: Transaksi dihapus }
+
   /budgets:
     get:
       summary: Daftar anggaran kategori & realisasi aktual
@@ -240,6 +1020,26 @@ paths:
       summary: Buat anggaran baru
       responses:
         "201": { description: Anggaran dibuat }
+  /budgets/{budget}:
+    get:
+      summary: Detail anggaran
+      parameters:
+        - { name: budget, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Detail anggaran }
+    put:
+      summary: Ubah anggaran
+      parameters:
+        - { name: budget, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Anggaran diperbarui }
+    delete:
+      summary: Hapus anggaran
+      parameters:
+        - { name: budget, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Anggaran dihapus }
+
   /savings-goals:
     get:
       summary: Daftar target tabungan
@@ -249,13 +1049,21 @@ paths:
       summary: Buat target tabungan baru
       responses:
         "201": { description: Target tabungan dibuat }
-  /savings-goals/{id}/contributions:
+  /savings-goals/{savingsGoal}/contributions:
     post:
       summary: Catat setoran tabungan (non-konsumtif)
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: savingsGoal, in: path, required: true, schema: { type: integer } }
       responses:
         "201": { description: Setoran tercatat }
+  /savings-goals/{savingsGoal}/history:
+    get:
+      summary: Riwayat setoran target tabungan
+      parameters:
+        - { name: savingsGoal, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Riwayat setoran }
+
   /emergency-funds:
     get:
       summary: Daftar dana darurat
@@ -265,13 +1073,21 @@ paths:
       summary: Buat target dana darurat
       responses:
         "201": { description: Dana darurat dibuat }
-  /emergency-funds/{id}/transactions:
+  /emergency-funds/{emergencyFund}:
+    put:
+      summary: Perbarui dana darurat
+      parameters:
+        - { name: emergencyFund, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Dana darurat diperbarui }
+  /emergency-funds/{emergencyFund}/transactions:
     post:
       summary: Setoran atau penarikan dana darurat
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: emergencyFund, in: path, required: true, schema: { type: integer } }
       responses:
         "201": { description: Mutasi tercatat }
+
   /investments:
     get:
       summary: Portofolio investasi & emas digital
@@ -281,13 +1097,27 @@ paths:
       summary: Tambah aset investasi baru
       responses:
         "201": { description: Investasi ditambahkan }
-  /investments/{id}/transactions:
+  /investments/{investment}:
+    get:
+      summary: Detail aset investasi
+      parameters:
+        - { name: investment, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Detail investasi }
+    put:
+      summary: Perbarui harga pasar atau kode aset investasi
+      parameters:
+        - { name: investment, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Investasi diperbarui }
+  /investments/{investment}/transactions:
     post:
       summary: Catat beli/jual/dividen investasi
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: investment, in: path, required: true, schema: { type: integer } }
       responses:
         "201": { description: Transaksi investasi tercatat }
+
   /bills:
     get:
       summary: Daftar tagihan & cicilan
@@ -297,13 +1127,39 @@ paths:
       summary: Tambah tagihan baru
       responses:
         "201": { description: Tagihan ditambahkan }
-  /bills/{id}/payments:
+  /bills/{bill}:
+    put:
+      summary: Perbarui tagihan
+      parameters:
+        - { name: bill, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Tagihan diperbarui }
+  /bills/{bill}/payments:
     post:
       summary: Catat pembayaran tagihan
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: bill, in: path, required: true, schema: { type: integer } }
       responses:
         "201": { description: Pembayaran tercatat }
+
+  /notifications:
+    get:
+      summary: Daftar notifikasi pengguna
+      responses:
+        "200": { description: Daftar notifikasi }
+  /notifications/{notification}/read:
+    post:
+      summary: Tandai notifikasi sudah dibaca
+      parameters:
+        - { name: notification, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Notifikasi ditandai dibaca }
+
+  /meta/years:
+    get:
+      summary: Daftar tahun data keuangan tersedia
+      responses:
+        "200": { description: Metadata tahun }
   /reports/monthly:
     get:
       summary: Laporan keuangan bulanan
@@ -314,6 +1170,11 @@ paths:
       summary: Laporan keuangan tahunan
       responses:
         "200": { description: Laporan tahunan }
+  /reports/multi-year:
+    get:
+      summary: Laporan tren keuangan multi-tahun
+      responses:
+        "200": { description: Laporan multi-tahun }
   /reports/cash-flow:
     get:
       summary: Laporan arus kas

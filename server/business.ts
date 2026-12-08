@@ -43,11 +43,22 @@ export function resolveBusinessFamilyId(state: DatabaseState, biz: BusinessRecor
   return getUserFamilyIds(state, biz.user_id)[0] ?? null;
 }
 
-export function canViewBusiness(_state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
-  return biz.user_id === currentUserId;
+export function canViewBusiness(state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
+  if (biz.user_id === currentUserId) return true;
+  const famId = resolveBusinessFamilyId(state, biz);
+  if (famId == null) return false;
+  return getUserFamilyMembership(state, currentUserId, famId) !== null;
 }
 
-export function canEditBusiness(_state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
+export function canEditBusiness(state: DatabaseState, currentUserId: number, biz: BusinessRecord): boolean {
+  const famId = resolveBusinessFamilyId(state, biz);
+  if (famId != null) {
+    const membership = getUserFamilyMembership(state, currentUserId, famId);
+    if (membership) {
+      return membership.role !== 'viewer';
+    }
+    return biz.user_id === currentUserId;
+  }
   return biz.user_id === currentUserId;
 }
 
@@ -55,7 +66,7 @@ export function assertBusinessAccess(
   state: DatabaseState,
   currentUserId: number,
   businessId: number,
-  _mode: 'view' | 'write' = 'view'
+  mode: 'view' | 'write' = 'view'
 ): BusinessRecord {
   const biz = state.businesses.find((b) => b.id === businessId);
   if (!biz) {
@@ -63,6 +74,9 @@ export function assertBusinessAccess(
   }
   if (!canViewBusiness(state, currentUserId, biz)) {
     throw new DomainError('Anda tidak memiliki akses ke usaha ini.', 403);
+  }
+  if (mode === 'write' && !canEditBusiness(state, currentUserId, biz)) {
+    throw new DomainError('Anda tidak memiliki izin untuk mengubah data usaha ini.', 403);
   }
   return biz;
 }
@@ -384,6 +398,11 @@ export function createBusiness(
   },
   opts?: { allowBankAccountLink?: boolean }
 ): Business {
+  const membership = getUserFamilyMembership(state, currentUserId);
+  if (membership && membership.role === 'viewer') {
+    throw new DomainError('Role Viewer tidak diizinkan membuat unit usaha baru.', 403);
+  }
+
   const name = input.name.trim();
   if (name.length < 2) {
     throw new DomainError('Nama usaha minimal 2 karakter.', 422, { name: ['Nama usaha minimal 2 karakter.'] });
@@ -426,7 +445,7 @@ export function createBusiness(
   const biz: BusinessRecord = {
     id,
     user_id: currentUserId,
-    family_id: null,
+    family_id: membership?.family_id ?? null,
     name,
     category: input.category?.trim() || 'Umum',
     description: input.description?.trim() || null,
@@ -826,10 +845,11 @@ export function updateBusinessProduct(
   }
 ): BusinessProduct {
   const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
-  const product = state.business_products.find(
-    (p) => p.id === productId && p.business_id === businessId
-  );
+  const product = state.business_products.find((p) => p.id === productId);
   if (!product) throw new DomainError('Produk tidak ditemukan.', 404);
+  if (product.business_id !== businessId) {
+    throw new DomainError('Produk tidak dimiliki oleh usaha ini.', 403);
+  }
 
   const changes: BusinessAuditChangeItem[] = [];
   const prevName = product.name;
@@ -988,10 +1008,11 @@ export function deleteBusinessProduct(
   productId: number
 ): void {
   const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
-  const idx = state.business_products.findIndex(
-    (p) => p.id === productId && p.business_id === businessId
-  );
+  const idx = state.business_products.findIndex((p) => p.id === productId);
   if (idx === -1) throw new DomainError('Produk tidak ditemukan.', 404);
+  if (state.business_products[idx].business_id !== businessId) {
+    throw new DomainError('Produk tidak dimiliki oleh usaha ini.', 403);
+  }
   const removed = state.business_products[idx];
   state.business_products.splice(idx, 1);
 
@@ -1241,8 +1262,11 @@ export function confirmPosOrderPayment(
     : assertBusinessAccess(state, currentUserId, businessId, 'write');
   if (!biz) throw new DomainError('Usaha tidak ditemukan.', 404);
 
-  const order = state.pos_orders.find((o) => o.id === orderId && o.business_id === businessId);
+  const order = state.pos_orders.find((o) => o.id === orderId);
   if (!order) throw new DomainError('Order POS tidak ditemukan.', 404);
+  if (order.business_id !== businessId) {
+    throw new DomainError('Order POS tidak dimiliki oleh usaha ini.', 403);
+  }
 
   if (order.payment_status === 'paid') {
     return { order: hydratePosOrder(state, order.id)!, already_paid: true };
@@ -1308,8 +1332,11 @@ export function cancelPosOrder(
   orderId: number
 ): PosOrder {
   const biz = assertBusinessAccess(state, currentUserId, businessId, 'write');
-  const order = state.pos_orders.find((o) => o.id === orderId && o.business_id === businessId);
+  const order = state.pos_orders.find((o) => o.id === orderId);
   if (!order) throw new DomainError('Order POS tidak ditemukan.', 404);
+  if (order.business_id !== businessId) {
+    throw new DomainError('Order POS tidak dimiliki oleh usaha ini.', 403);
+  }
   if (order.payment_status === 'paid') {
     throw new DomainError('Order yang sudah lunas tidak dapat dibatalkan.', 422);
   }

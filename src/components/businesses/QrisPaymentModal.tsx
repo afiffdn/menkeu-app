@@ -10,6 +10,7 @@ interface QrisPaymentModalProps {
   open: boolean;
   order: PosOrder | null;
   canEdit?: boolean;
+  warmTheme?: boolean;
   onClose: () => void;
   onOrderUpdated: (updated: PosOrder) => void;
 }
@@ -18,6 +19,7 @@ export function QrisPaymentModal({
   open,
   order,
   canEdit = true,
+  warmTheme = false,
   onClose,
   onOrderUpdated,
 }: QrisPaymentModalProps) {
@@ -44,7 +46,7 @@ export function QrisPaymentModal({
       width: 280,
       margin: 2,
       color: {
-        dark: '#0f172a',
+        dark: warmTheme ? '#2B1A12' : '#0f172a',
         light: '#ffffff',
       },
     })
@@ -58,7 +60,7 @@ export function QrisPaymentModal({
     return () => {
       cancelled = true;
     };
-  }, [open, order, merchantImageUrl]);
+  }, [open, order, merchantImageUrl, warmTheme]);
 
   if (!order) return null;
 
@@ -123,9 +125,13 @@ export function QrisPaymentModal({
         <div
           className={`p-3 rounded-xl border text-center space-y-1 ${
             isPaid
-              ? 'bg-emerald-50 border-emerald-200'
+              ? warmTheme
+                ? 'bg-[#E9F7EF] border-[#B7E4C7]'
+                : 'bg-emerald-50 border-emerald-200'
               : isCancelled
               ? 'bg-slate-100 border-slate-200'
+              : warmTheme
+              ? 'bg-[#FFF5E9] border-[#F5CBA7]'
               : 'bg-amber-50 border-amber-200'
           }`}
         >
@@ -142,15 +148,15 @@ export function QrisPaymentModal({
               </>
             ) : (
               <>
-                <Clock className="w-4 h-4 text-amber-700" />
-                <span className="text-amber-800">Menunggu Pembayaran QRIS</span>
+                <Clock className={`w-4 h-4 ${warmTheme ? 'text-[#D95D24]' : 'text-amber-700'}`} />
+                <span className={warmTheme ? 'text-[#9A3412]' : 'text-amber-800'}>Menunggu Pembayaran QRIS</span>
               </>
             )}
           </div>
-          <p className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+          <p className={`text-2xl font-bold font-mono tabular-nums ${warmTheme ? 'text-[#261810]' : 'text-slate-900'}`}>
             {formatIDR(order.total_amount)}
           </p>
-          <p className="text-[11px] text-slate-600">
+          <p className={`text-[11px] ${warmTheme ? 'text-[#6E5A4F]' : 'text-slate-600'}`}>
             {order.qris_reference ? `Ref: ${order.qris_reference} · ` : ''}
             Pelanggan: {order.customer_name || 'Pelanggan Umum'}
           </p>

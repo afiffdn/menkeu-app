@@ -40,22 +40,54 @@ Route::prefix('v1')->group(function () {
         Route::post('/auth/refresh', [AuthController::class, 'refresh']);
         Route::get('/auth/me', [AuthController::class, 'me']);
 
-        // Businesses & POS + QRIS (Owner-only)
+        // Businesses & POS + QRIS (Owner & Registered Family Members; viewer read-only)
         Route::get('/businesses', [BusinessController::class, 'index']);
         Route::post('/businesses', [BusinessController::class, 'store']);
         Route::get('/businesses/{business}', [BusinessController::class, 'show']);
         Route::put('/businesses/{business}', [BusinessController::class, 'update']);
         Route::delete('/businesses/{business}', [BusinessController::class, 'destroy']);
+        Route::post('/businesses/{business}/qris-image', [BusinessController::class, 'uploadQrisImage']);
+
+        Route::get('/businesses/{business}/categories', [BusinessController::class, 'categories']);
+        Route::post('/businesses/{business}/categories', [BusinessController::class, 'storeCategory']);
+        Route::put('/businesses/{business}/categories/{category}', [BusinessController::class, 'updateCategory']);
+        Route::delete('/businesses/{business}/categories/{category}', [BusinessController::class, 'destroyCategory']);
+
+        Route::get('/businesses/{business}/units', [BusinessController::class, 'units']);
+        Route::post('/businesses/{business}/units', [BusinessController::class, 'storeUnit']);
+        Route::put('/businesses/{business}/units/{unit}', [BusinessController::class, 'updateUnit']);
+        Route::delete('/businesses/{business}/units/{unit}', [BusinessController::class, 'destroyUnit']);
 
         Route::get('/businesses/{business}/products', [BusinessController::class, 'products']);
         Route::post('/businesses/{business}/products', [BusinessController::class, 'storeProduct']);
         Route::put('/businesses/{business}/products/{product}', [BusinessController::class, 'updateProduct']);
         Route::delete('/businesses/{business}/products/{product}', [BusinessController::class, 'destroyProduct']);
 
+        Route::get('/businesses/{business}/products/{product}/variants', [BusinessController::class, 'variants']);
+        Route::post('/businesses/{business}/products/{product}/variants', [BusinessController::class, 'storeVariant']);
+        Route::put('/businesses/{business}/products/{product}/variants/{variant}', [BusinessController::class, 'updateVariant']);
+        Route::delete('/businesses/{business}/products/{product}/variants/{variant}', [BusinessController::class, 'destroyVariant']);
+
+        Route::get('/businesses/{business}/stock-movements', [BusinessController::class, 'stockMovements']);
+        Route::post('/businesses/{business}/stock-movements', [BusinessController::class, 'storeStockMovement']);
+        Route::post('/businesses/{business}/products/{product}/stock-movements', [BusinessController::class, 'storeStockMovement']);
+
+        Route::get('/pos/sync', [BusinessController::class, 'sync']);
+        Route::post('/pos/sales/batch', [BusinessController::class, 'batchSales']);
+
+        Route::get('/businesses/{business}/cashier-device', [BusinessController::class, 'activeCashierDevice']);
+        Route::post('/businesses/{business}/cashier-device/activate', [BusinessController::class, 'activateCashierDevice']);
+        Route::post('/businesses/{business}/cashier-device/takeover', [BusinessController::class, 'takeoverCashierDevice']);
+
         Route::get('/businesses/{business}/orders', [BusinessController::class, 'orders']);
+        Route::get('/businesses/{business}/orders/flagged', [BusinessController::class, 'flaggedOrders']);
         Route::post('/businesses/{business}/orders', [BusinessController::class, 'storeOrder']);
         Route::get('/businesses/{business}/orders/{order}', [BusinessController::class, 'showOrder']);
+        Route::put('/businesses/{business}/orders/{order}', [BusinessController::class, 'updateOrder']);
+        Route::patch('/businesses/{business}/orders/{order}', [BusinessController::class, 'updateOrder']);
+        Route::delete('/businesses/{business}/orders/{order}', [BusinessController::class, 'destroyOrder']);
         Route::post('/businesses/{business}/orders/{order}/confirm-payment', [BusinessController::class, 'confirmOrderPayment']);
+        Route::post('/businesses/{business}/orders/{order}/approve', [BusinessController::class, 'approveFlaggedOrder']);
         Route::post('/businesses/{business}/orders/{order}/cancel', [BusinessController::class, 'cancelOrder']);
 
         Route::get('/businesses/{business}/ledger', [BusinessController::class, 'ledger']);

@@ -41,6 +41,23 @@
     -ms-overflow-style: none;
     scrollbar-width: none;
   }
+
+  .pos-warm {
+    font-family: "Outfit", "DM Sans", ui-sans-serif, system-ui, sans-serif;
+    background-color: #FAF6F0;
+    color: #261810;
+  }
+
+  .pos-warm h1,
+  .pos-warm h2,
+  .pos-warm h3,
+  .pos-warm .font-pos-display {
+    font-family: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .pos-warm .font-pos-serif {
+    font-family: "Fraunces", Georgia, serif;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

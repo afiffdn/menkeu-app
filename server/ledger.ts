@@ -429,7 +429,7 @@ export function updateTransaction(
     }
   }
 
-  if (input.attachment_id !== undefined && input.attachment_id !== null) {
+  if (input.attachment_id !== undefined && input.attachment_id !== null && input.attachment_id !== existing.attachment_id) {
     const att = state.attachments.find((a) => a.id === input.attachment_id);
     if (!att || att.user_id !== currentUserId) {
       throw new DomainError('Lampiran bukti transaksi tidak valid atau bukan milik Anda.', 403);

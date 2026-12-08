@@ -2,14 +2,16 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasSyncVersion;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Business extends Model
 {
-    use HasFactory;
+    use HasFactory, HasSyncVersion, SoftDeletes;
 
     protected $fillable = [
         'user_id',
@@ -27,6 +29,13 @@ class Business extends Model
         'qris_image_mime',
         'qris_image_token',
         'is_active',
+        'tax_enabled',
+        'tax_rate',
+        'tax_inclusive',
+        'active_cashier_device_id',
+        'active_cashier_device_name',
+        'active_cashier_activated_at',
+        'sync_version',
     ];
 
     protected $hidden = [
@@ -36,9 +45,14 @@ class Business extends Model
     protected function casts(): array
     {
         return [
-            'initial_capital' => 'decimal:2',
-            'cash_balance' => 'decimal:2',
+            'initial_capital' => 'integer',
+            'cash_balance' => 'integer',
             'is_active' => 'boolean',
+            'tax_enabled' => 'boolean',
+            'tax_rate' => 'float',
+            'tax_inclusive' => 'boolean',
+            'active_cashier_activated_at' => 'datetime',
+            'sync_version' => 'integer',
         ];
     }
 
@@ -52,9 +66,29 @@ class Business extends Model
         return $this->belongsTo(Family::class);
     }
 
+    public function categories(): HasMany
+    {
+        return $this->hasMany(BusinessCategory::class);
+    }
+
+    public function units(): HasMany
+    {
+        return $this->hasMany(BusinessUnit::class);
+    }
+
     public function products(): HasMany
     {
         return $this->hasMany(BusinessProduct::class);
+    }
+
+    public function cashierDevices(): HasMany
+    {
+        return $this->hasMany(BusinessCashierDevice::class);
+    }
+
+    public function stockMovements(): HasMany
+    {
+        return $this->hasMany(BusinessStockMovement::class);
     }
 
     public function orders(): HasMany

@@ -8,6 +8,7 @@ import type {
   Budget,
   Business,
   BusinessAuditLog,
+  BusinessCashierDevice,
   BusinessLedgerEntry,
   BusinessLedgerType,
   BusinessProduct,
@@ -25,9 +26,13 @@ import type {
   MultiYearPoint,
   NotificationItem,
   PaginationMeta,
+  PosBatchSaleInput,
+  PosBatchSalesResponse,
   PosOrder,
   PosPaymentMethod,
   PosPaymentStatus,
+  PosReviewStatus,
+  PosSyncResponse,
   SavingsContribution,
   SavingsGoal,
   SpaceType,
@@ -822,6 +827,80 @@ export const businessesApi = {
   async auditLogs(businessId: number) {
     const res = await apiClient.get<ApiSuccessResponse<BusinessAuditLog[]>>(
       `/businesses/${businessId}/audit-logs`
+    );
+    return res.data.data;
+  },
+  async posSync(params?: { cursor?: string | null; per_page?: number; business_id?: number }) {
+    const res = await apiClient.get<ApiSuccessResponse<PosSyncResponse>>('/pos/sync', { params });
+    return res.data.data;
+  },
+  async syncSalesBatch(payload: { device_id?: string | null; sales: PosBatchSaleInput[] }) {
+    const res = await apiClient.post<ApiSuccessResponse<PosBatchSalesResponse>>('/pos/sales/batch', payload);
+    return res.data.data;
+  },
+  async recordStockMovement(
+    businessId: number,
+    payload: {
+      product_id: number;
+      variant_id?: number | null;
+      reason: 'masuk' | 'penyesuaian';
+      quantity?: number;
+      quantity_delta?: number;
+      actual_stock?: number;
+      notes?: string | null;
+    }
+  ) {
+    const res = await apiClient.post<ApiSuccessResponse<{ movement: unknown; product: BusinessProduct }>>(
+      `/businesses/${businessId}/stock-movements`,
+      payload
+    );
+    return res.data.data;
+  },
+  async activeCashierDevice(businessId: number) {
+    const res = await apiClient.get<ApiSuccessResponse<BusinessCashierDevice | null>>(
+      `/businesses/${businessId}/cashier-device`
+    );
+    return res.data.data;
+  },
+  async activateCashierDevice(
+    businessId: number,
+    payload: { device_id: string; device_name?: string | null; force_takeover?: boolean }
+  ) {
+    const res = await apiClient.post<
+      ApiSuccessResponse<{
+        conflict: boolean;
+        taken_over: boolean;
+        previous_device_id: string | null;
+        active_device: BusinessCashierDevice;
+      }>
+    >(`/businesses/${businessId}/cashier-device/activate`, payload);
+    return res.data.data;
+  },
+  async takeoverCashierDevice(
+    businessId: number,
+    payload: { device_id: string; device_name?: string | null }
+  ) {
+    const res = await apiClient.post<
+      ApiSuccessResponse<{
+        conflict: boolean;
+        taken_over: boolean;
+        previous_device_id: string | null;
+        active_device: BusinessCashierDevice;
+      }>
+    >(`/businesses/${businessId}/cashier-device/takeover`, payload);
+    return res.data.data;
+  },
+  async flaggedOrders(businessId: number, reviewStatus: PosReviewStatus | 'all' = 'pending') {
+    const res = await apiClient.get<ApiSuccessResponse<PosOrder[]>>(
+      `/businesses/${businessId}/orders/flagged`,
+      { params: { review_status: reviewStatus } }
+    );
+    return res.data.data;
+  },
+  async approveFlaggedOrder(businessId: number, orderId: number, note?: string | null) {
+    const res = await apiClient.post<ApiSuccessResponse<PosOrder>>(
+      `/businesses/${businessId}/orders/${orderId}/approve`,
+      { note }
     );
     return res.data.data;
   },

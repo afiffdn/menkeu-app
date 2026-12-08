@@ -11,7 +11,12 @@ return [
 
     'guard' => ['web'],
 
-    'expiration' => max(1, (int) env('SANCTUM_TOKEN_EXPIRATION', 10080)),
+    'expiration' => (static function (): int {
+        $raw = env('SANCTUM_TOKEN_EXPIRATION');
+        $minutes = is_numeric($raw) ? (int) $raw : 10080;
+
+        return $minutes > 0 ? $minutes : 10080;
+    })(),
 
     'token_prefix' => env('SANCTUM_TOKEN_PREFIX', ''),
 

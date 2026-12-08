@@ -4,11 +4,13 @@ import { useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   Building2,
+  Coffee,
   Package,
   Plus,
   Receipt,
+  Search,
   Settings2,
-  ShoppingCart,
+  ShoppingBag,
   Store,
   Trash2,
 } from 'lucide-react';
@@ -34,7 +36,7 @@ import { Button, Card, EmptyState, ErrorBanner, Input, Modal, Select } from '../
 
 type PosTab = 'register' | 'catalog' | 'orders' | 'reports';
 
-const BUSINESS_CATEGORIES = ['Kuliner / F&B', 'Retail / Toko', 'Jasa', 'Online Shop', 'Produksi', 'Lainnya'];
+const BUSINESS_CATEGORIES = ['Kuliner / F&B', 'Kopi & Minuman', 'Bakery / Pastry', 'Retail / Toko', 'Jasa', 'Lainnya'];
 
 function makeIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -74,6 +76,8 @@ export function PosAppPage() {
   const [submittingOrder, setSubmittingOrder] = useState(false);
 
   // Modals
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<BusinessProduct | null>(null);
   const [activeOrderModal, setActiveOrderModal] = useState<PosOrder | null>(null);
@@ -126,6 +130,14 @@ export function PosAppPage() {
     [snapshot.businesses, selectedBusinessId]
   );
 
+  const filteredBusinesses = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    if (!q) return snapshot.businesses;
+    return snapshot.businesses.filter(
+      (b) => b.name.toLowerCase().includes(q) || b.category.toLowerCase().includes(q)
+    );
+  }, [snapshot.businesses, pickerSearch]);
+
   const activeDetails = useMemo(() => {
     if (!selectedBusiness) {
       return { products: [], orders: [], ledger: [], auditLogs: [] };
@@ -151,6 +163,7 @@ export function PosAppPage() {
   const handleSelectBusiness = useCallback(
     (bizId: number) => {
       setSelectedBusinessId(bizId);
+      setPickerOpen(false);
       if (isOnline) {
         void pullFromServer(bizId);
       }
@@ -411,20 +424,25 @@ export function PosAppPage() {
   };
 
   const navTabs: Array<{ id: PosTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'register', label: 'Kasir', icon: ShoppingCart },
+    { id: 'register', label: 'Kasir', icon: ShoppingBag },
     { id: 'catalog', label: 'Produk', icon: Package },
     { id: 'orders', label: 'Riwayat', icon: Receipt },
     { id: 'reports', label: 'Kas & Laporan', icon: BarChart3 },
   ];
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] text-[#1F2733] pb-20 lg:pb-8">
+    <div className="min-h-screen pos-warm bg-[#FAF6F0] text-[#261810] pb-28 lg:pb-10">
       <PosHeader
+        userName={user?.name}
         businesses={snapshot.businesses}
-        selectedBusinessId={selectedBusinessId}
-        onSelectBusiness={handleSelectBusiness}
+        selectedBusiness={selectedBusiness}
+        onOpenBusinessPicker={() => {
+          setPickerSearch('');
+          setPickerOpen(true);
+        }}
         onOpenCreateBusiness={() => setCreateBizOpen(true)}
         onOpenEditBusiness={openEditBusinessModal}
+        onOpenPendingQris={() => setActiveTab('orders')}
         isOnline={isOnline}
         simulatedOffline={simulatedOffline}
         onToggleSimulatedOffline={() => setSimulatedOffline((v) => !v)}
@@ -435,151 +453,141 @@ export function PosAppPage() {
         onLogout={() => void handleLogout()}
       />
 
-      <main className="max-w-7xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 space-y-4">
-        {/* Desktop Tab Bar & Selected Business Strip */}
-        {selectedBusiness && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="hidden lg:flex items-center gap-1.5 p-1 bg-white border border-slate-200 rounded-xl">
-              {navTabs.map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`h-10 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
+      {/* Overlapping Warm Cream Sheet Container (Cavosh rounded-t-[28px] transition) */}
+      <main className="relative z-10 -mt-5 rounded-t-[28px] bg-[#FAF6F0] pt-5 px-3 sm:px-6">
+        <div className="max-w-7xl mx-auto space-y-4">
+          {/* Desktop Navigation Bar */}
+          {selectedBusiness && (
+            <div className="hidden lg:flex items-center justify-between gap-4">
+              <div className="inline-flex items-center gap-1.5 p-1 bg-white border border-[#EDE4D8] rounded-2xl shadow-[0_2px_10px_rgba(59,35,22,0.03)]">
+                {navTabs.map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`h-10 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#2B1A12] text-[#FFFDF9] shadow-sm'
+                          : 'text-[#6E5A4F] hover:bg-[#FAF6F0] hover:text-[#261810]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-4 gap-y-1 text-xs text-slate-600">
-              <span>
-                Usaha: <strong className="text-slate-900">{selectedBusiness.name}</strong>
+              <span className="text-xs text-[#7C6558]">
+                {selectedBusiness.category} · {selectedBusiness.products_count} menu aktif
               </span>
-              <span className="font-mono tabular-nums">
-                Kas: <strong className="text-teal-800">{formatIDR(selectedBusiness.cash_balance)}</strong>
-              </span>
-              {selectedBusiness.pending_qris_count > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('orders')}
-                  className="font-semibold text-amber-700 hover:underline cursor-pointer"
-                >
-                  {selectedBusiness.pending_qris_count} QRIS menunggu konfirmasi
-                </button>
-              )}
             </div>
-          </div>
-        )}
+          )}
 
-        {lastError && <ErrorBanner message={lastError} />}
-        {syncMessage && (
-          <div
-            role="status"
-            className="px-4 py-2.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 flex items-center justify-between gap-3"
-          >
-            <span>{syncMessage}</span>
-            <button
-              type="button"
-              onClick={() => setSyncMessage(null)}
-              className="font-semibold text-teal-800 hover:underline cursor-pointer shrink-0"
+          {lastError && <ErrorBanner message={lastError} />}
+          {syncMessage && (
+            <div
+              role="status"
+              className="px-4 py-2.5 rounded-2xl bg-[#FFF5E9] border border-[#F5CBA7] text-xs text-[#7C3A16] flex items-center justify-between gap-3"
             >
-              Tutup
-            </button>
-          </div>
-        )}
+              <span>{syncMessage}</span>
+              <button
+                type="button"
+                onClick={() => setSyncMessage(null)}
+                className="font-semibold text-[#B44A18] hover:underline cursor-pointer shrink-0"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
 
-        {loading && snapshot.businesses.length === 0 ? (
-          <Card className="p-8 text-center text-xs text-slate-500">
-            Memuat data kasir POS...
-          </Card>
-        ) : !selectedBusiness ? (
-          <Card className="p-8">
-            <EmptyState
-              icon={<Store className="w-6 h-6" />}
-              title="Belum ada unit usaha POS"
-              description="Buat unit usaha pertama Anda untuk mulai mengelola katalog produk, kasir QRIS/Tunai, dan laporan penjualan."
-              actionLabel={isOnline ? 'Buat Unit Usaha Pertama' : undefined}
-              onAction={isOnline ? () => setCreateBizOpen(true) : undefined}
-            />
-          </Card>
-        ) : (
-          <motion.div
-            key={`${selectedBusiness.id}-${activeTab}`}
-            initial={{ opacity: 0.94, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-          >
-            {activeTab === 'register' && (
-              <PosRegisterView
-                business={selectedBusiness}
-                products={activeDetails.products}
-                isOnline={isOnline}
-                submitting={submittingOrder}
-                onSubmitOrder={handleSubmitOrder}
-                onOpenAddProduct={() => {
-                  setEditingProduct(null);
-                  setProductModalOpen(true);
-                }}
+          {loading && snapshot.businesses.length === 0 ? (
+            <Card className="p-8 text-center text-xs text-[#7C6558] bg-white border-[#EDE4D8]">
+              Memuat data kasir POS...
+            </Card>
+          ) : !selectedBusiness ? (
+            <Card className="p-8 bg-white border-[#EDE4D8]">
+              <EmptyState
+                icon={<Store className="w-6 h-6 text-[#D95D24]" />}
+                title="Belum ada unit usaha POS"
+                description="Buat unit usaha pertama Anda untuk mulai mengelola menu, kasir QRIS/Tunai, dan laporan penjualan."
+                actionLabel={isOnline ? 'Buat Unit Usaha Pertama' : undefined}
+                onAction={isOnline ? () => setCreateBizOpen(true) : undefined}
               />
-            )}
+            </Card>
+          ) : (
+            <motion.div
+              key={`${selectedBusiness.id}-${activeTab}`}
+              initial={{ opacity: 0.94, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+            >
+              {activeTab === 'register' && (
+                <PosRegisterView
+                  business={selectedBusiness}
+                  products={activeDetails.products}
+                  orders={activeDetails.orders}
+                  isOnline={isOnline}
+                  submitting={submittingOrder}
+                  onSubmitOrder={handleSubmitOrder}
+                  onOpenAddProduct={() => {
+                    setEditingProduct(null);
+                    setProductModalOpen(true);
+                  }}
+                />
+              )}
 
-            {activeTab === 'catalog' && (
-              <PosCatalogView
-                products={activeDetails.products}
-                isOnline={isOnline}
-                onAddProduct={() => {
-                  setEditingProduct(null);
-                  setProductModalOpen(true);
-                }}
-                onEditProduct={(p) => {
-                  setEditingProduct(p);
-                  setProductModalOpen(true);
-                }}
-                onAdjustStock={handleAdjustStock}
-                onDeleteProduct={handleDeleteProduct}
-              />
-            )}
+              {activeTab === 'catalog' && (
+                <PosCatalogView
+                  products={activeDetails.products}
+                  isOnline={isOnline}
+                  onAddProduct={() => {
+                    setEditingProduct(null);
+                    setProductModalOpen(true);
+                  }}
+                  onEditProduct={(p) => {
+                    setEditingProduct(p);
+                    setProductModalOpen(true);
+                  }}
+                  onAdjustStock={handleAdjustStock}
+                  onDeleteProduct={handleDeleteProduct}
+                />
+              )}
 
-            {activeTab === 'orders' && (
-              <PosOrdersView
-                orders={activeDetails.orders}
-                onInspectOrder={(order) => setActiveOrderModal(order)}
-              />
-            )}
+              {activeTab === 'orders' && (
+                <PosOrdersView
+                  orders={activeDetails.orders}
+                  onInspectOrder={(order) => setActiveOrderModal(order)}
+                />
+              )}
 
-            {activeTab === 'reports' && (
-              <PosCashAndReportsView
-                business={selectedBusiness}
-                orders={activeDetails.orders}
-                ledger={activeDetails.ledger}
-                auditLogs={activeDetails.auditLogs}
-                accounts={accounts}
-                isPosOnly={isPosOnly}
-                isOnline={isOnline}
-                pendingOps={businessQueueOps}
-                onRetryOp={(id) => retryFailedOp(id, selectedBusiness.id)}
-                onDiscardOp={discardQueuedOp}
-                onCreateLedgerEntry={handleCreateLedgerEntry}
-              />
-            )}
-          </motion.div>
-        )}
+              {activeTab === 'reports' && (
+                <PosCashAndReportsView
+                  business={selectedBusiness}
+                  orders={activeDetails.orders}
+                  ledger={activeDetails.ledger}
+                  auditLogs={activeDetails.auditLogs}
+                  accounts={accounts}
+                  isPosOnly={isPosOnly}
+                  isOnline={isOnline}
+                  pendingOps={businessQueueOps}
+                  onRetryOp={(id) => retryFailedOp(id, selectedBusiness.id)}
+                  onDiscardOp={discardQueuedOp}
+                  onCreateLedgerEntry={handleCreateLedgerEntry}
+                />
+              )}
+            </motion.div>
+          )}
+        </div>
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar (56px, Cavosh warm terracotta active accent) */}
       <nav
         aria-label="Navigasi Kasir POS"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4 items-center pb-safe"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-[#FFFDF9]/95 backdrop-blur-md border-t border-[#EDE4D8] grid grid-cols-4 items-center pb-safe"
       >
         {navTabs.map((tab) => {
           const Icon = tab.icon;
@@ -590,7 +598,7 @@ export function PosAppPage() {
               type="button"
               onClick={() => setActiveTab(tab.id)}
               className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                active ? 'text-teal-700' : 'text-slate-500 hover:text-slate-900'
+                active ? 'text-[#D95D24]' : 'text-[#8C776B] hover:text-[#261810]'
               }`}
             >
               <Icon className="w-5 h-5" />
@@ -599,6 +607,90 @@ export function PosAppPage() {
           );
         })}
       </nav>
+
+      {/* Modal: Pilih Unit Usaha (Cavosh Screen 8 "Choose Your Cafe") */}
+      <Modal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        title="Pilih Unit Usaha"
+        description="Ganti outlet atau unit usaha aktif untuk kasir POS."
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-3.5">
+          {snapshot.businesses.length > 3 && (
+            <div className="relative flex items-center">
+              <Search className="w-4 h-4 text-[#9B867A] absolute left-3 pointer-events-none" />
+              <input
+                type="search"
+                value={pickerSearch}
+                onChange={(e) => setPickerSearch(e.target.value)}
+                placeholder="Cari nama outlet atau kategori..."
+                className="w-full h-10 pl-9 pr-3 text-xs bg-[#FBF7F2] border border-[#EDE4D8] rounded-xl text-[#261810] focus:outline-none focus:border-[#D95D24]"
+              />
+            </div>
+          )}
+
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {filteredBusinesses.map((biz) => {
+              const isSelected = biz.id === selectedBusinessId;
+              return (
+                <button
+                  key={biz.id}
+                  type="button"
+                  onClick={() => handleSelectBusiness(biz.id)}
+                  className={`w-full text-left p-3 rounded-2xl border flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#FFF5E9] border-[#D95D24]'
+                      : 'bg-[#FBF7F2] border-[#EDE4D8] hover:border-[#D95D24]/45'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-[#382015] text-[#FDBA74] flex items-center justify-center shrink-0">
+                      <Coffee className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#261810] truncate">{biz.name}</p>
+                      <p className="text-[11px] text-[#7C6558] truncate">
+                        {biz.category} · Kas {formatIDR(biz.cash_balance)}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                      isSelected ? 'border-[#D95D24]' : 'border-[#D1C3B4]'
+                    }`}
+                  >
+                    {isSelected && <span className="w-2.5 h-2.5 rounded-full bg-[#D95D24]" />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F3ECE3]">
+            <button
+              type="button"
+              disabled={!isOnline}
+              onClick={() => {
+                setPickerOpen(false);
+                setCreateBizOpen(true);
+              }}
+              className="h-10 px-3.5 rounded-xl bg-[#D95D24] hover:bg-[#C04B15] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Tambah Usaha
+            </button>
+            <button
+              type="button"
+              onClick={() => setPickerOpen(false)}
+              className="h-10 px-4 rounded-xl border border-[#EDE4D8] text-xs font-semibold text-[#5D493D] hover:bg-[#FBF7F2] cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Product Add/Edit Modal */}
       {selectedBusiness && (
@@ -616,6 +708,7 @@ export function PosAppPage() {
         open={Boolean(activeOrderModal)}
         order={activeOrderModal}
         canEdit={isOnline && Boolean(activeOrderModal && activeOrderModal.id > 0)}
+        warmTheme
         onClose={() => setActiveOrderModal(null)}
         onOrderUpdated={(updated) => {
           setActiveOrderModal(updated);
@@ -630,7 +723,7 @@ export function PosAppPage() {
         open={createBizOpen}
         onClose={() => setCreateBizOpen(false)}
         title="Tambah Unit Usaha POS"
-        description="Buat unit usaha baru untuk katalog produk, kasir, dan laporan kas terpisah."
+        description="Buat unit usaha baru untuk katalog menu, kasir, dan laporan kas terpisah."
       >
         <form onSubmit={handleCreateBusiness} className="space-y-4">
           <Input
@@ -676,7 +769,7 @@ export function PosAppPage() {
             <Button type="button" variant="outline" onClick={() => setCreateBizOpen(false)}>
               Batal
             </Button>
-            <Button type="submit" disabled={creatingBiz}>
+            <Button type="submit" disabled={creatingBiz} className="bg-[#2B1A12] hover:bg-[#1E110B] text-white">
               <Building2 className="w-4 h-4" />
               {creatingBiz ? 'Menyimpan...' : 'Simpan Usaha'}
             </Button>
@@ -747,7 +840,7 @@ export function PosAppPage() {
                 <Button type="button" variant="outline" onClick={() => setEditBizOpen(false)}>
                   Batal
                 </Button>
-                <Button type="submit" disabled={savingEditBiz}>
+                <Button type="submit" disabled={savingEditBiz} className="bg-[#2B1A12] hover:bg-[#1E110B] text-white">
                   <Settings2 className="w-4 h-4" />
                   {savingEditBiz ? 'Menyimpan...' : 'Simpan'}
                 </Button>

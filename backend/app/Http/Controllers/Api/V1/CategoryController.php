@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\Category;
+use App\Models\FamilyMember;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -23,6 +24,17 @@ class CategoryController extends ApiController
 
     public function store(Request $request): JsonResponse
     {
+        $familyId = $request->user()->families()->value('families.id');
+        if ($familyId) {
+            $membership = FamilyMember::query()
+                ->where('family_id', $familyId)
+                ->where('user_id', $request->user()->id)
+                ->first();
+            if ($membership && $membership->role === 'viewer') {
+                return $this->error('Role Viewer tidak diizinkan menambahkan kategori.', 403);
+            }
+        }
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'min:2', 'max:80'],
             'type' => ['required', 'in:income,expense'],
@@ -77,14 +89,23 @@ class CategoryController extends ApiController
 
     private function canManageCategory($user, Category $category): bool
     {
-        if ((int) $category->user_id === (int) $user->id) {
-            return true;
-        }
-
         if ($category->family_id) {
-            return $user->families()->where('families.id', $category->family_id)->exists();
+            $membership = FamilyMember::query()
+                ->where('family_id', $category->family_id)
+                ->where('user_id', $user->id)
+                ->first();
+
+            if (! $membership || $membership->role === 'viewer') {
+                return false;
+            }
+
+            if ((int) $category->user_id === (int) $user->id) {
+                return true;
+            }
+
+            return in_array($membership->role, ['owner', 'admin'], true);
         }
 
-        return false;
+        return (int) $category->user_id === (int) $user->id;
     }
 }

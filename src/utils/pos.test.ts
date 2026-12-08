@@ -82,6 +82,34 @@ test('computeCartTotals calculates subtotal, clamped discount, tax, cost, and es
   assert.equal(totals.estimated_profit, 35000);
 });
 
+test('computeCartTotals supports 3-decimal comma/dot quantities, whole-Rupiah rounding, and inclusive tax', () => {
+  const exclusive = computeCartTotals(
+    [
+      { product_id: 1, selling_price: 20000, cost_price: 12000, quantity: '1,5' },
+      { product_id: 2, selling_price: 100000, cost_price: 60000, quantity: '0,001' },
+    ],
+    0,
+    11,
+    { taxInclusive: false }
+  );
+  assert.equal(exclusive.total_items, 1.501);
+  assert.equal(exclusive.subtotal, 30100);
+  assert.equal(exclusive.tax_amount, 3311);
+  assert.equal(exclusive.total_amount, 33411);
+  assert.equal(exclusive.total_cost, 18060);
+
+  const inclusive = computeCartTotals(
+    [{ product_id: 1, selling_price: 22200, cost_price: 12000, quantity: 1 }],
+    0,
+    11,
+    { taxInclusive: true }
+  );
+  assert.equal(inclusive.subtotal, 22200);
+  assert.equal(inclusive.tax_amount, 2200);
+  assert.equal(inclusive.total_amount, 22200);
+  assert.equal(inclusive.estimated_profit, 8000);
+});
+
 test('computeProductMargin handles zero selling price cleanly', () => {
   assert.deepEqual(computeProductMargin(25000, 10000), {
     profitPerUnit: 15000,

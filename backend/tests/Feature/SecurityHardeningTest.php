@@ -61,6 +61,84 @@ class SecurityHardeningTest extends TestCase
         $allowed->assertStatus(201)->assertJsonPath('data.user.email', 'baru@example.com');
     }
 
+    public function test_owner_can_create_family_member_when_registration_is_disabled_and_member_cannot_enable_public_registration(): void
+    {
+        config(['app.allow_registration' => false]);
+
+        $owner = User::factory()->create([
+            'password' => Hash::make('OwnerSecret123!'),
+        ]);
+        $family = Family::query()->create([
+            'owner_id' => $owner->id,
+            'name' => 'Keluarga Harmoni',
+        ]);
+        FamilyMember::query()->create([
+            'family_id' => $family->id,
+            'user_id' => $owner->id,
+            'role' => 'owner',
+            'can_view_private' => false,
+        ]);
+
+        // Pemilik tetap bisa membuat akun anggota keluarga baru walau ALLOW_REGISTRATION=false
+        $inviteRes = $this->actingAs($owner)->postJson("/api/v1/families/{$family->id}/members", [
+            'name' => 'Anggota Kasir Keluarga',
+            'email' => 'anggota.baru@familyfinance.id',
+            'role' => 'member',
+            'relationship' => 'Istri',
+            'password' => 'MemberPass123!',
+        ]);
+        $inviteRes->assertStatus(201);
+        $this->assertDatabaseHas('users', ['email' => 'anggota.baru@familyfinance.id']);
+
+        $newMember = User::query()->where('email', 'anggota.baru@familyfinance.id')->firstOrFail();
+
+        // Anggota baru dapat login dengan akun yang dibuat pemilik
+        $memberLogin = $this->postJson('/api/v1/auth/login', [
+            'email' => 'anggota.baru@familyfinance.id',
+            'password' => 'MemberPass123!',
+            'device_type' => 'web',
+        ])->assertOk();
+        $memberToken = $memberLogin->json('data.token');
+
+        // Anggota baru (non-admin) tidak bisa mengundang anggota lain maupun mengaktifkan registrasi publik
+        $this->withToken($memberToken)->postJson("/api/v1/families/{$family->id}/members", [
+            'name' => 'Orang Lain',
+            'email' => 'lain@familyfinance.id',
+            'role' => 'member',
+            'password' => 'LainPass123!',
+        ])->assertStatus(403);
+
+        $this->postJson('/api/v1/auth/register', [
+            'name' => 'Registrasi Umum',
+            'email' => 'publik@example.com',
+            'password' => 'PublikPass123!',
+        ])->assertStatus(403);
+        $this->assertFalse((bool) config('app.allow_registration'));
+        $this->assertNotNull($newMember);
+    }
+
+    public function test_sanctum_token_expiration_is_applied_in_minutes(): void
+    {
+        config(['sanctum.expiration' => 45]);
+
+        $user = User::factory()->create([
+            'password' => Hash::make('OwnerSecret123!'),
+        ]);
+
+        $before = now();
+        $login = $this->postJson('/api/v1/auth/login', [
+            'email' => $user->email,
+            'password' => 'OwnerSecret123!',
+            'device_type' => 'web',
+        ])->assertOk();
+
+        $tokenRow = PersonalAccessToken::query()->where('tokenable_id', $user->id)->latest('id')->firstOrFail();
+        $diffMinutes = $before->diffInMinutes($tokenRow->expires_at, false);
+        $this->assertGreaterThanOrEqual(44, $diffMinutes);
+        $this->assertLessThanOrEqual(46, $diffMinutes);
+        $this->assertNotEmpty($login->json('data.expires_at'));
+    }
+
     // ------------------------------------------------------------------
     // POIN 1, 3, 4, 6, 9: Token expiration, devices, rate limit, export/attachment
     // ------------------------------------------------------------------
@@ -259,11 +337,17 @@ class SecurityHardeningTest extends TestCase
 
         $prodId = $prodRes->json('data.id');
 
-        // Update harga modal & stok oleh token kasir
+        // Update harga modal & sesuaikan stok lewat buku mutasi stok oleh token kasir
         $this->withToken($posToken)->putJson("/api/v1/businesses/{$bizId}/products/{$prodId}", [
             'cost_price' => 9_000,
-            'stock' => 30,
-        ])->assertOk()->assertJsonPath('data.stock', 30);
+        ])->assertOk()->assertJsonPath('data.cost_price', 9_000);
+
+        $this->withToken($posToken)->postJson("/api/v1/businesses/{$bizId}/stock-movements", [
+            'product_id' => $prodId,
+            'reason' => 'penyesuaian',
+            'actual_stock' => 30,
+            'notes' => 'Opname kasir',
+        ])->assertStatus(201)->assertJsonPath('data.product.stock', 30);
 
         // Penjualan POS Tunai
         $cashOrder = $this->withToken($posToken)->postJson("/api/v1/businesses/{$bizId}/orders", [
@@ -273,7 +357,7 @@ class SecurityHardeningTest extends TestCase
         ])->assertStatus(201);
         $this->assertSame('paid', $cashOrder->json('data.payment_status'));
 
-        // Penjualan POS QRIS lalu dibatalkan
+        // Penjualan POS QRIS lalu dibatalkan dengan alasan
         $qrisOrder = $this->withToken($posToken)->postJson("/api/v1/businesses/{$bizId}/orders", [
             'items' => [['product_id' => $prodId, 'quantity' => 1]],
             'payment_method' => 'qris',
@@ -281,7 +365,9 @@ class SecurityHardeningTest extends TestCase
         $qrisOrderId = $qrisOrder->json('data.id');
 
         $this->withToken($posToken)
-            ->postJson("/api/v1/businesses/{$bizId}/orders/{$qrisOrderId}/cancel")
+            ->postJson("/api/v1/businesses/{$bizId}/orders/{$qrisOrderId}/cancel", [
+                'reason' => 'Pelanggan membatalkan pembayaran QRIS',
+            ])
             ->assertOk()
             ->assertJsonPath('data.payment_status', 'cancelled');
 
@@ -338,12 +424,16 @@ class SecurityHardeningTest extends TestCase
     }
 
     // ------------------------------------------------------------------
-    // POIN 7: Usaha & seluruh datanya hanya bisa diakses pemiliknya (user_id)
+    // POIN 1 (Revisi): Usaha hanya untuk pemilik & FamilyMember sekeluarga
+    // Viewer read-only, role lain full edit, outsider 403
     // ------------------------------------------------------------------
-    public function test_business_and_pos_data_are_strictly_owner_only_even_for_family_members(): void
+    public function test_family_members_can_edit_business_viewer_is_read_only_and_outsider_gets_403(): void
     {
         $owner = User::factory()->create();
-        $familyAdmin = User::factory()->create();
+        $familyMember = User::factory()->create([
+            'password' => Hash::make('FamilyMember123!'),
+        ]);
+        $familyViewer = User::factory()->create();
         $outsider = User::factory()->create();
 
         $family = Family::query()->create(['owner_id' => $owner->id, 'name' => 'Keluarga Pemilik']);
@@ -355,16 +445,22 @@ class SecurityHardeningTest extends TestCase
         ]);
         FamilyMember::query()->create([
             'family_id' => $family->id,
-            'user_id' => $familyAdmin->id,
-            'role' => 'admin',
-            'can_view_private' => true,
+            'user_id' => $familyMember->id,
+            'role' => 'member',
+            'can_view_private' => false,
+        ]);
+        FamilyMember::query()->create([
+            'family_id' => $family->id,
+            'user_id' => $familyViewer->id,
+            'role' => 'viewer',
+            'can_view_private' => false,
         ]);
 
         $business = Business::query()->create([
             'user_id' => $owner->id,
             'family_id' => $family->id,
-            'name' => 'Toko Khusus Owner',
-            'category' => 'Retail / Toko',
+            'name' => 'Kedai Keluarga',
+            'category' => 'Kuliner / F&B',
             'initial_capital' => 2_000_000,
             'cash_balance' => 2_500_000,
             'is_active' => true,
@@ -382,7 +478,7 @@ class SecurityHardeningTest extends TestCase
             'is_active' => true,
         ]);
 
-        $order = PosOrder::query()->create([
+        $pendingOrder = PosOrder::query()->create([
             'order_code' => 'POS-202611-777',
             'business_id' => $business->id,
             'user_id' => $owner->id,
@@ -397,44 +493,149 @@ class SecurityHardeningTest extends TestCase
             'change_amount' => 0,
         ]);
 
-        // Anggota keluarga (bahkan role admin dengan can_view_private=true) tidak boleh melihat maupun mengubah
-        $this->actingAs($familyAdmin)->getJson('/api/v1/businesses')->assertOk()->assertJsonCount(0, 'data');
-        $this->actingAs($familyAdmin)->getJson("/api/v1/businesses/{$business->id}")->assertStatus(403);
-        $this->actingAs($familyAdmin)->putJson("/api/v1/businesses/{$business->id}", ['name' => 'Diambil'])->assertStatus(403);
-        $this->actingAs($familyAdmin)->deleteJson("/api/v1/businesses/{$business->id}")->assertStatus(403);
-        $this->actingAs($familyAdmin)->getJson("/api/v1/businesses/{$business->id}/products")->assertStatus(403);
-        $this->actingAs($familyAdmin)->postJson("/api/v1/businesses/{$business->id}/products", [
-            'name' => 'Produk Ilegal',
+        // 1. Anggota keluarga non-viewer (role: member) boleh membaca & mengedit seluruh data usaha
+        $this->actingAs($familyMember)->getJson('/api/v1/businesses')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.can_edit', true);
+        $this->actingAs($familyMember)->getJson("/api/v1/businesses/{$business->id}")
+            ->assertOk()
+            ->assertJsonPath('data.can_edit', true);
+
+        $this->actingAs($familyMember)->putJson("/api/v1/businesses/{$business->id}", [
+            'name' => 'Kedai Keluarga Bersama',
+            'initial_capital' => 2_500_000,
+        ])->assertOk()->assertJsonPath('data.name', 'Kedai Keluarga Bersama');
+
+        // Edit produk termasuk harga modal (cost_price) tanpa edit saldo stok langsung
+        $this->actingAs($familyMember)->putJson("/api/v1/businesses/{$business->id}/products/{$product->id}", [
+            'cost_price' => 42_000,
+        ])->assertOk()->assertJsonPath('data.cost_price', 42_000);
+
+        $newProdRes = $this->actingAs($familyMember)->postJson("/api/v1/businesses/{$business->id}/products", [
+            'name' => 'Teh Tarik',
+            'selling_price' => 18_000,
+            'cost_price' => 7_000,
+            'stock' => 30,
+        ])->assertStatus(201);
+        $newProdId = $newProdRes->json('data.id');
+
+        // Buat order POS, batalkan penjualan QRIS pending, dan catat kas usaha
+        $qrisByMember = $this->actingAs($familyMember)->postJson("/api/v1/businesses/{$business->id}/orders", [
+            'items' => [['product_id' => $newProdId, 'quantity' => 2]],
+            'payment_method' => 'qris',
+        ])->assertStatus(201);
+        $qrisByMemberId = $qrisByMember->json('data.id');
+
+        $this->actingAs($familyMember)
+            ->postJson("/api/v1/businesses/{$business->id}/orders/{$qrisByMemberId}/cancel", [
+                'reason' => 'Pembeli batal memesan',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.payment_status', 'cancelled');
+
+        $this->actingAs($familyMember)
+            ->postJson("/api/v1/businesses/{$business->id}/orders/{$pendingOrder->id}/confirm-payment")
+            ->assertOk()
+            ->assertJsonPath('data.payment_status', 'paid');
+
+        $this->actingAs($familyMember)->postJson("/api/v1/businesses/{$business->id}/ledger", [
+            'type' => 'expense',
+            'amount' => 50_000,
+            'entry_date' => '2026-11-20',
+            'category' => 'Operasional',
+        ])->assertStatus(201);
+
+        $this->actingAs($familyMember)
+            ->deleteJson("/api/v1/businesses/{$business->id}/products/{$newProdId}")
+            ->assertOk();
+
+        // Dashboard anggota keluarga memasukkan ringkasan usaha keluarga
+        $memberSummary = $this->actingAs($familyMember)->getJson('/api/v1/dashboard/summary')->assertOk();
+        $this->assertGreaterThan(0, $memberSummary->json('data.business_summary.count'));
+
+        // Token kasir milik anggota keluarga juga hanya boleh 'pos' & ditolak 403 di route keuangan
+        $memberCashierLogin = $this->postJson('/api/v1/auth/login', [
+            'email' => $familyMember->email,
+            'password' => 'FamilyMember123!',
+            'device_type' => 'cashier',
+        ])->assertOk();
+        $memberCashierToken = $memberCashierLogin->json('data.token');
+        $this->withToken($memberCashierToken)->getJson("/api/v1/businesses/{$business->id}/products")->assertOk();
+        $this->withToken($memberCashierToken)->getJson('/api/v1/accounts')->assertStatus(403);
+        $this->withToken($memberCashierToken)->getJson('/api/v1/families')->assertStatus(403);
+
+        // 2. Role viewer hanya boleh membaca (200) dan ditolak (403) pada semua aksi tulis/edit/hapus
+        $this->actingAs($familyViewer)->getJson('/api/v1/businesses')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.can_edit', false);
+        $this->actingAs($familyViewer)->getJson("/api/v1/businesses/{$business->id}")
+            ->assertOk()
+            ->assertJsonPath('data.can_edit', false);
+        $this->actingAs($familyViewer)->getJson("/api/v1/businesses/{$business->id}/products")->assertOk();
+        $this->actingAs($familyViewer)->getJson("/api/v1/businesses/{$business->id}/orders")->assertOk();
+        $this->actingAs($familyViewer)->getJson("/api/v1/businesses/{$business->id}/orders/{$pendingOrder->id}")->assertOk();
+        $this->actingAs($familyViewer)->getJson("/api/v1/businesses/{$business->id}/ledger")->assertOk();
+        $this->actingAs($familyViewer)->getJson("/api/v1/businesses/{$business->id}/audit-logs")->assertOk();
+
+        $this->actingAs($familyViewer)->postJson('/api/v1/businesses', ['name' => 'Usaha Viewer'])->assertStatus(403);
+        $this->actingAs($familyViewer)->putJson("/api/v1/businesses/{$business->id}", ['name' => 'Diubah Viewer'])->assertStatus(403);
+        $this->actingAs($familyViewer)->deleteJson("/api/v1/businesses/{$business->id}")->assertStatus(403);
+        $this->actingAs($familyViewer)->postJson("/api/v1/businesses/{$business->id}/products", [
+            'name' => 'Produk Viewer',
             'selling_price' => 10_000,
         ])->assertStatus(403);
-        $this->actingAs($familyAdmin)->putJson("/api/v1/businesses/{$business->id}/products/{$product->id}", [
-            'stock' => 999,
+        $this->actingAs($familyViewer)->putJson("/api/v1/businesses/{$business->id}/products/{$product->id}", [
+            'cost_price' => 1_000,
         ])->assertStatus(403);
-        $this->actingAs($familyAdmin)->deleteJson("/api/v1/businesses/{$business->id}/products/{$product->id}")->assertStatus(403);
-        $this->actingAs($familyAdmin)->getJson("/api/v1/businesses/{$business->id}/orders")->assertStatus(403);
-        $this->actingAs($familyAdmin)->postJson("/api/v1/businesses/{$business->id}/orders", [
+        $this->actingAs($familyViewer)->deleteJson("/api/v1/businesses/{$business->id}/products/{$product->id}")->assertStatus(403);
+        $this->actingAs($familyViewer)->postJson("/api/v1/businesses/{$business->id}/orders", [
             'items' => [['product_id' => $product->id, 'quantity' => 1]],
             'payment_method' => 'cash',
         ])->assertStatus(403);
-        $this->actingAs($familyAdmin)->getJson("/api/v1/businesses/{$business->id}/orders/{$order->id}")->assertStatus(403);
-        $this->actingAs($familyAdmin)->postJson("/api/v1/businesses/{$business->id}/orders/{$order->id}/confirm-payment")->assertStatus(403);
-        $this->actingAs($familyAdmin)->postJson("/api/v1/businesses/{$business->id}/orders/{$order->id}/cancel")->assertStatus(403);
-        $this->actingAs($familyAdmin)->getJson("/api/v1/businesses/{$business->id}/ledger")->assertStatus(403);
-        $this->actingAs($familyAdmin)->postJson("/api/v1/businesses/{$business->id}/ledger", [
+        $this->actingAs($familyViewer)->postJson("/api/v1/businesses/{$business->id}/orders/{$qrisByMemberId}/confirm-payment")->assertStatus(403);
+        $this->actingAs($familyViewer)->postJson("/api/v1/businesses/{$business->id}/orders/{$qrisByMemberId}/cancel")->assertStatus(403);
+        $this->actingAs($familyViewer)->postJson("/api/v1/businesses/{$business->id}/ledger", [
             'type' => 'expense',
             'amount' => 10_000,
             'entry_date' => '2026-11-20',
             'category' => 'Operasional',
         ])->assertStatus(403);
-        $this->actingAs($familyAdmin)->getJson("/api/v1/businesses/{$business->id}/audit-logs")->assertStatus(403);
 
-        // Ringkasan dashboard anggota keluarga tidak memasukkan kas usaha milik owner
-        $summary = $this->actingAs($familyAdmin)->getJson('/api/v1/dashboard/summary')->assertOk();
-        $this->assertEquals(0, $summary->json('data.total_business_balance'));
-        $this->assertEquals(0, $summary->json('data.business_summary.count'));
-
-        // Pengguna luar juga ditolak 403
+        // 3. Orang di luar keluarga tidak memiliki akses sama sekali (403)
+        $this->actingAs($outsider)->getJson('/api/v1/businesses')->assertOk()->assertJsonCount(0, 'data');
         $this->actingAs($outsider)->getJson("/api/v1/businesses/{$business->id}")->assertStatus(403);
+        $this->actingAs($outsider)->putJson("/api/v1/businesses/{$business->id}", ['name' => 'Diambil'])->assertStatus(403);
+        $this->actingAs($outsider)->deleteJson("/api/v1/businesses/{$business->id}")->assertStatus(403);
+        $this->actingAs($outsider)->getJson("/api/v1/businesses/{$business->id}/products")->assertStatus(403);
+        $this->actingAs($outsider)->postJson("/api/v1/businesses/{$business->id}/products", [
+            'name' => 'Produk Ilegal',
+            'selling_price' => 10_000,
+        ])->assertStatus(403);
+        $this->actingAs($outsider)->putJson("/api/v1/businesses/{$business->id}/products/{$product->id}", [
+            'stock' => 999,
+        ])->assertStatus(403);
+        $this->actingAs($outsider)->deleteJson("/api/v1/businesses/{$business->id}/products/{$product->id}")->assertStatus(403);
+        $this->actingAs($outsider)->getJson("/api/v1/businesses/{$business->id}/orders")->assertStatus(403);
+        $this->actingAs($outsider)->postJson("/api/v1/businesses/{$business->id}/orders", [
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'payment_method' => 'cash',
+        ])->assertStatus(403);
+        $this->actingAs($outsider)->getJson("/api/v1/businesses/{$business->id}/orders/{$pendingOrder->id}")->assertStatus(403);
+        $this->actingAs($outsider)->postJson("/api/v1/businesses/{$business->id}/orders/{$pendingOrder->id}/confirm-payment")->assertStatus(403);
+        $this->actingAs($outsider)->postJson("/api/v1/businesses/{$business->id}/orders/{$pendingOrder->id}/cancel")->assertStatus(403);
+        $this->actingAs($outsider)->getJson("/api/v1/businesses/{$business->id}/ledger")->assertStatus(403);
+        $this->actingAs($outsider)->postJson("/api/v1/businesses/{$business->id}/ledger", [
+            'type' => 'expense',
+            'amount' => 10_000,
+            'entry_date' => '2026-11-20',
+            'category' => 'Operasional',
+        ])->assertStatus(403);
+        $this->actingAs($outsider)->getJson("/api/v1/businesses/{$business->id}/audit-logs")->assertStatus(403);
+
+        // Anggota non-viewer boleh menghapus usaha keluarga
+        $this->actingAs($familyMember)->deleteJson("/api/v1/businesses/{$business->id}")->assertOk();
     }
 
     // ------------------------------------------------------------------
@@ -702,7 +903,9 @@ class SecurityHardeningTest extends TestCase
             'payment_method' => 'cash',
         ])->assertStatus(403);
 
-        // User A mencoba mengakses/konfirmasi/batalkan order milik Usaha B lewat route Usaha A
+        // User A mencoba mengakses/konfirmasi/batalkan order atau ubah produk milik Usaha B lewat route Usaha A
+        $this->actingAs($userA)->putJson("/api/v1/businesses/{$bizA->id}/products/{$prodB->id}", ['stock' => 99])->assertStatus(403);
+        $this->actingAs($userA)->deleteJson("/api/v1/businesses/{$bizA->id}/products/{$prodB->id}")->assertStatus(403);
         $this->actingAs($userA)->getJson("/api/v1/businesses/{$bizA->id}/orders/{$orderB->id}")->assertStatus(403);
         $this->actingAs($userA)->postJson("/api/v1/businesses/{$bizA->id}/orders/{$orderB->id}/confirm-payment")->assertStatus(403);
         $this->actingAs($userA)->postJson("/api/v1/businesses/{$bizA->id}/orders/{$orderB->id}/cancel")->assertStatus(403);

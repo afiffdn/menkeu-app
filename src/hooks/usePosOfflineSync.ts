@@ -4,7 +4,9 @@ import { offlineStore } from '../services/offlineStore';
 import { isNetworkOfflineError } from '../utils/offlineQueue';
 import {
   applyPosOfflineOperations,
+  applyPosSyncResponse,
   createEmptyPosSnapshot,
+  ensureValidUuid,
   replayPosOfflineQueue,
   type PosBusinessDetailCache,
   type PosDataSnapshot,
@@ -17,6 +19,22 @@ function makeLocalId(prefix: string): string {
     return `${prefix}-${crypto.randomUUID()}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+const POS_DEVICE_ID_KEY = 'ff_pos_device_id';
+
+function getOrCreatePosDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(POS_DEVICE_ID_KEY);
+    if (existing && existing.trim() !== '') {
+      return existing.trim();
+    }
+    const next = makeLocalId('web-cashier');
+    localStorage.setItem(POS_DEVICE_ID_KEY, next);
+    return next;
+  } catch {
+    return 'web-cashier-default';
+  }
 }
 
 export function usePosOfflineSync(userId: number | undefined, month?: number, year?: number) {
@@ -36,6 +54,9 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
   const syncLockRef = useRef<boolean>(false);
   const queueRef = useRef<PosOfflineOperation[]>(queue);
   queueRef.current = queue;
+  const baseSnapshotRef = useRef<PosDataSnapshot>(baseSnapshot);
+  baseSnapshotRef.current = baseSnapshot;
+  const deviceIdRef = useRef<string>(getOrCreatePosDeviceId());
 
   useEffect(() => {
     const onOnline = () => setBrowserOnline(true);
@@ -55,6 +76,7 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
       offlineStore.loadPosQueue(userId),
     ]);
     setBaseSnapshot(cachedSnap);
+    baseSnapshotRef.current = cachedSnap;
     setQueue(cachedQueue);
     queueRef.current = cachedQueue;
   }, [userId]);
@@ -72,16 +94,49 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
     []
   );
 
+  const pullIncrementalSync = useCallback(
+    async (seedSnapshot: PosDataSnapshot): Promise<PosDataSnapshot> => {
+      if (!userId) return seedSnapshot;
+      let working = seedSnapshot;
+      let cursor = (await offlineStore.loadPosSyncCursor(userId)) ?? '0';
+      let hasMore = true;
+      let page = 0;
+
+      while (hasMore && page < 20) {
+        page += 1;
+        const syncPage = await businessesApi.posSync({ cursor, per_page: 200 });
+        working = applyPosSyncResponse(working, syncPage);
+        if (syncPage.next_cursor && syncPage.next_cursor !== cursor) {
+          cursor = syncPage.next_cursor;
+          await offlineStore.savePosSyncCursor(userId, cursor);
+        }
+        hasMore = Boolean(syncPage.has_more && syncPage.next_cursor && syncPage.next_cursor !== syncPage.cursor);
+      }
+
+      return working;
+    },
+    [userId]
+  );
+
   const pullFromServer = useCallback(
     async (preferredBusinessId?: number | null) => {
       if (!userId || !effectiveOnline) return null;
       try {
+        const existingCache = await offlineStore.loadPosSnapshot(userId);
+        let mergedCache = existingCache;
+        try {
+          mergedCache = await pullIncrementalSync(existingCache);
+        } catch (syncErr) {
+          if (isNetworkOfflineError(syncErr)) {
+            throw syncErr;
+          }
+        }
+
         const businesses = await businessesApi.list(
           month && year ? { month, year } : undefined
         );
-        const existingCache = await offlineStore.loadPosSnapshot(userId);
         const detailsByBusiness: Record<number, PosBusinessDetailCache> = {
-          ...existingCache.detailsByBusiness,
+          ...mergedCache.detailsByBusiness,
         };
 
         const targetId =
@@ -93,7 +148,6 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
           detailsByBusiness[targetId] = await pullBusinessDetail(targetId);
         }
 
-        // Also prefetch other active businesses gently if <= 4
         const remainingIds = businesses
           .map((b) => b.id)
           .filter((id) => id !== targetId)
@@ -116,6 +170,7 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
           lastSyncedAt: new Date().toISOString(),
         };
         setBaseSnapshot(nextSnapshot);
+        baseSnapshotRef.current = nextSnapshot;
         await offlineStore.savePosSnapshot(userId, nextSnapshot);
         setLastError(null);
         return nextSnapshot;
@@ -126,7 +181,7 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
         return null;
       }
     },
-    [userId, effectiveOnline, month, year, pullBusinessDetail]
+    [userId, effectiveOnline, month, year, pullIncrementalSync, pullBusinessDetail]
   );
 
   const syncNow = useCallback(
@@ -149,16 +204,25 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
           remaining: currentQueue,
           syncedCount: 0,
           failedCount: 0,
+          flaggedCount: 0,
           abortedByNetwork: false,
         };
 
         if (currentQueue.length > 0) {
-          result = await replayPosOfflineQueue(currentQueue, {
-            createOrder: (bizId, payload) => businessesApi.createOrder(bizId, payload),
-            updateStock: (bizId, prodId, newStock) =>
-              businessesApi.updateProduct(bizId, prodId, { stock: newStock }),
-            createLedgerEntry: (bizId, payload) => businessesApi.createLedgerEntry(bizId, payload),
-          });
+          result = await replayPosOfflineQueue(
+            currentQueue,
+            {
+              syncSalesBatch: (payload) => businessesApi.syncSalesBatch(payload),
+              recordStockMovement: (bizId, payload) =>
+                businessesApi.recordStockMovement(bizId, payload),
+              createLedgerEntry: (bizId, payload) =>
+                businessesApi.createLedgerEntry(bizId, payload),
+            },
+            {
+              baseSnapshot: baseSnapshotRef.current,
+              deviceId: deviceIdRef.current,
+            }
+          );
           setQueue(result.remaining);
           queueRef.current = result.remaining;
           await offlineStore.savePosQueue(userId, result.remaining);
@@ -167,13 +231,17 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
         await pullFromServer(preferredBusinessId);
 
         if (result.syncedCount > 0) {
+          const flaggedSuffix =
+            result.flaggedCount > 0
+              ? ` ${result.flaggedCount} penjualan ditandai untuk diperiksa pemilik.`
+              : '';
+          const failedSuffix =
+            result.failedCount > 0 ? ` ${result.failedCount} item ditolak/perlu ditinjau.` : '';
           setSyncMessage(
-            `${result.syncedCount} transaksi POS offline berhasil disinkronkan.${
-              result.failedCount > 0 ? ` ${result.failedCount} item perlu ditinjau.` : ''
-            }`
+            `${result.syncedCount} transaksi POS offline berhasil disinkronkan.${flaggedSuffix}${failedSuffix}`
           );
         } else if (result.failedCount > 0 && !silent) {
-          setLastError(`${result.failedCount} item antrean POS gagal disinkronkan.`);
+          setLastError(`${result.failedCount} item antrean POS ditolak dan dilewati agar tidak menghalangi antrean.`);
         } else if (!silent) {
           setSyncMessage('Data POS dan stok terbaru berhasil disinkronkan.');
         }
@@ -210,14 +278,32 @@ export function usePosOfflineSync(userId: number | undefined, month?: number, ye
       preferredBusinessId?: number | null
     ) => {
       if (!userId) return;
+      const localId = makeLocalId('pos-op');
+      const createdAt = new Date().toISOString();
+      const normalizedPayload: PosOfflineOpPayload =
+        payload.kind === 'pos_order_create'
+          ? {
+              ...payload,
+              data: {
+                ...payload.data,
+                client_uuid: ensureValidUuid(
+                  payload.data.client_uuid || payload.data.idempotency_key,
+                  localId
+                ),
+                sold_at: payload.data.sold_at || createdAt,
+                device_id: payload.data.device_id ?? deviceIdRef.current,
+              },
+            }
+          : payload;
+
       const op: PosOfflineOperation = {
-        localId: makeLocalId('pos-op'),
-        createdAt: new Date().toISOString(),
+        localId,
+        createdAt,
         status: 'pending',
         errorMessage: null,
         summaryLabel,
         amount,
-        payload,
+        payload: normalizedPayload,
       };
       const nextQueue = [...queueRef.current, op];
       setQueue(nextQueue);

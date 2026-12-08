@@ -19,6 +19,7 @@ const snapshotKey = (userId: number) => `cache:${userId}:snapshot`;
 const queueKey = (userId: number) => `queue:${userId}:ops`;
 const posSnapshotKey = (userId: number) => `pos-cache:${userId}:snapshot`;
 const posQueueKey = (userId: number) => `pos-queue:${userId}:ops`;
+const posSyncCursorKey = (userId: number) => `pos-sync:${userId}:cursor`;
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -165,12 +166,21 @@ export const offlineStore = {
     return Array.isArray(found) ? found : [];
   },
 
+  async savePosSyncCursor(userId: number, cursor: string): Promise<void> {
+    await idbSet(posSyncCursorKey(userId), cursor);
+  },
+  async loadPosSyncCursor(userId: number): Promise<string | null> {
+    const found = await idbGet<string>(posSyncCursorKey(userId));
+    return typeof found === 'string' && /^\d+$/.test(found) ? found : null;
+  },
+
   async clearUserData(userId: number): Promise<void> {
     await Promise.all([
       idbRemove(snapshotKey(userId)),
       idbRemove(queueKey(userId)),
       idbRemove(posSnapshotKey(userId)),
       idbRemove(posQueueKey(userId)),
+      idbRemove(posSyncCursorKey(userId)),
     ]);
   },
 };

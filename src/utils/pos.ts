@@ -2,7 +2,7 @@ export interface CartLineInput {
   product_id: number;
   selling_price: number;
   cost_price: number;
-  quantity: number;
+  quantity: number | string;
 }
 
 export interface CartTotals {
@@ -15,34 +15,62 @@ export interface CartTotals {
   total_items: number;
 }
 
+export function roundRupiah(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(value);
+}
+
+export function parseDecimalInput(raw: number | string | null | undefined, maxScale = 3): number {
+  if (raw === null || raw === undefined || raw === '') return 0;
+  const normalized = typeof raw === 'number' ? String(raw) : String(raw).trim().replace(',', '.');
+  if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) return 0;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  const factor = Math.pow(10, maxScale);
+  return Math.round(parsed * factor) / factor;
+}
+
 export function computeCartTotals(
   items: CartLineInput[],
   rawDiscount = 0,
-  taxPercent = 0
+  taxPercent = 0,
+  options?: { taxInclusive?: boolean }
 ): CartTotals {
   let subtotal = 0;
   let totalCost = 0;
-  let totalItems = 0;
+  let totalItemsThousandths = 0;
 
   for (const item of items) {
-    const qty = Math.max(0, Math.floor(Number(item.quantity) || 0));
+    const qty = parseDecimalInput(item.quantity, 3);
     if (qty <= 0) continue;
-    const price = Math.max(0, Number(item.selling_price) || 0);
-    const cost = Math.max(0, Number(item.cost_price) || 0);
-    subtotal += price * qty;
-    totalCost += cost * qty;
-    totalItems += qty;
+    const price = Math.max(0, roundRupiah(Number(item.selling_price) || 0));
+    const cost = Math.max(0, roundRupiah(Number(item.cost_price) || 0));
+
+    subtotal += roundRupiah(price * qty);
+    totalCost += roundRupiah(cost * qty);
+    totalItemsThousandths += Math.round(qty * 1000);
   }
 
-  subtotal = Math.round(subtotal * 100) / 100;
-  totalCost = Math.round(totalCost * 100) / 100;
-
-  const discount = Math.min(subtotal, Math.max(0, Math.round((Number(rawDiscount) || 0) * 100) / 100));
+  const discount = Math.min(subtotal, Math.max(0, roundRupiah(Number(rawDiscount) || 0)));
   const taxableBase = Math.max(0, subtotal - discount);
-  const safeTaxRate = Math.min(100, Math.max(0, Number(taxPercent) || 0));
-  const taxAmount = Math.round(taxableBase * (safeTaxRate / 100));
-  const totalAmount = Math.round((taxableBase + taxAmount) * 100) / 100;
-  const estimatedProfit = Math.round((taxableBase - totalCost) * 100) / 100;
+  const safeTaxRate = Math.min(100, Math.max(0, Math.round((Number(taxPercent) || 0) * 100) / 100));
+  const taxInclusive = Boolean(options?.taxInclusive);
+
+  let taxAmount = 0;
+  let totalAmount = taxableBase;
+  let netSales = taxableBase;
+
+  if (safeTaxRate > 0 && taxableBase > 0) {
+    if (taxInclusive) {
+      totalAmount = taxableBase;
+      taxAmount = roundRupiah((taxableBase * safeTaxRate) / (100 + safeTaxRate));
+      netSales = Math.max(0, totalAmount - taxAmount);
+    } else {
+      taxAmount = roundRupiah(taxableBase * (safeTaxRate / 100));
+      totalAmount = taxableBase + taxAmount;
+      netSales = taxableBase;
+    }
+  }
 
   return {
     subtotal,
@@ -50,8 +78,8 @@ export function computeCartTotals(
     tax_amount: taxAmount,
     total_amount: totalAmount,
     total_cost: totalCost,
-    estimated_profit: estimatedProfit,
-    total_items: totalItems,
+    estimated_profit: netSales - totalCost,
+    total_items: Math.round(totalItemsThousandths) / 1000,
   };
 }
 
